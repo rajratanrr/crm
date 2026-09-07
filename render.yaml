@@ -8,14 +8,12 @@ services:
     plan: free
     region: oregon
     rootDir: backend
-    buildCommand: npm install && npm run db:generate && npm run build
+    buildCommand: npm install && npm run build
     startCommand: npm start
     autoDeploy: true
     envVars:
       - key: NODE_ENV
         value: production
-      - key: PORT
-        value: 10000
       - key: DATABASE_URL
         value: REDACTED_DATABASE_URI_1
       - key: DIRECT_URL
