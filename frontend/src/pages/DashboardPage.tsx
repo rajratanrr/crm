@@ -124,14 +124,14 @@ export default function DashboardPage() {
         />
         <KPICard
           title="Total Revenue"
-          value={formatCurrency(stats?.totalRevenue ?? 0)}
+          value={stats ? formatCurrency(stats.totalRevenue) : '—'}
           icon={<IndianRupee className="w-5 h-5" />}
-          change="Total receipts"
+          change={stats?.generalRevenue ? 'Includes ' + formatCurrency(stats.generalRevenue) + ' general' : 'Net receipts'}
           trend="up"
         />
         <KPICard
           title="Pending Payments"
-          value={formatCurrency(stats?.pendingPayments ?? 0)}
+          value={stats ? formatCurrency(stats.pendingPayments) : '—'}
           icon={<Clock className="w-5 h-5" />}
           change="Outstanding dues"
           trend={stats?.pendingPayments > 0 ? 'down' : 'up'}
@@ -168,7 +168,7 @@ export default function DashboardPage() {
             </div>
             <div className="bg-white/80 backdrop-blur-sm p-3.5 rounded-xl border border-amber-100">
               <p className="text-xs text-gray-500 font-medium">Wedding Revenue</p>
-              <p className="text-xl font-bold text-amber-600 mt-1">{formatCurrency(stats?.weddingRevenue || 0)}</p>
+              <p className="text-xl font-bold text-amber-600 mt-1">{stats ? formatCurrency(stats.weddingRevenue) : '—'}</p>
             </div>
           </div>
 
@@ -208,7 +208,7 @@ export default function DashboardPage() {
             </div>
             <div className="bg-white/80 backdrop-blur-sm p-3.5 rounded-xl border border-purple-100">
               <p className="text-xs text-gray-500 font-medium">Fashion Revenue</p>
-              <p className="text-xl font-bold text-purple-600 mt-1">{formatCurrency(stats?.fashionRevenue || 0)}</p>
+              <p className="text-xl font-bold text-purple-600 mt-1">{stats ? formatCurrency(stats.fashionRevenue) : '—'}</p>
             </div>
           </div>
 
@@ -250,11 +250,12 @@ export default function DashboardPage() {
                 <Tooltip
                   formatter={((value: any, name: string) => [
                     formatCurrency(Number(value) || 0),
-                    name === 'wedding' ? 'Wedding Shoot' : name === 'fashion' ? 'Studio Fashion' : 'Total',
+                    name === 'wedding' ? 'Wedding Shoot' : name === 'fashion' ? 'Studio Fashion' : 'General',
                   ]) as any}
                 />
                 <Bar dataKey="wedding" fill="#D4AF37" radius={[4, 4, 0, 0]} stackId="a" />
                 <Bar dataKey="fashion" fill="#8B5CF6" radius={[4, 4, 0, 0]} stackId="a" />
+                {revenue.some(m => m.general) && <Bar dataKey="general" fill="#64748B" stackId="a" />}
               </BarChart>
             </ResponsiveContainer>
           ) : (
@@ -353,7 +354,7 @@ export default function DashboardPage() {
                         </span>
                       </td>
                       <td className="py-3 text-gray-600">{p.customer?.fullName || '-'}</td>
-                      <td className="py-3 font-semibold text-gray-900">{formatCurrency(p.budget)}</td>
+                      <td className="py-3 font-semibold text-gray-900">{formatCurrency(p.contractAmount ?? p.budget)}</td>
                       <td className="py-3">
                         <StatusBadge status={p.status} />
                       </td>
