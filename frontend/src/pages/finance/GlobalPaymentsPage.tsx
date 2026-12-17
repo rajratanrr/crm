@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import { businessDate, inPaise, paymentLimit, receiptAmount } from '../../lib/finance';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Search, IndianRupee, Clock, TrendingUp, Heart, Shirt, Trash2, Edit2, CheckCircle2, ChevronDown, ChevronRight, Users } from 'lucide-react';
-import { paymentApi, projectApi, contractApi, customerApi, formatCurrency, formatDate } from '../../services/api';
+import { paymentApi, projectApi, allPages, customerApi, formatCurrency, formatDate } from '../../services/api';
 import KPICard from '../../components/ui/KPICard';
 import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
 
 export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'WEDDING' | 'FASHION' }) {
-  const [payments, setPayments] = useState<any[]>([]);
-  const [clientPayments, setClientPayments] = useState<any[]>([]);
+  const [accounts, setAccounts] = useState<any[]>([]);
+  const [saving, setSaving] = useState(false);
+  const requestId = useRef(0);
   const [expandedClients, setExpandedClients] = useState<Record<string, boolean>>({});
   const [viewMode, setViewMode] = useState<'CLIENT_SUMMARY' | 'ALL_TRANSACTIONS'>(
     domainFilter === 'FASHION' ? 'CLIENT_SUMMARY' : 'CLIENT_SUMMARY'
@@ -24,7 +26,6 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
   // Form Data
   const [customers, setCustomers] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
-  const [contracts, setContracts] = useState<any[]>([]);
 
   const [form, setForm] = useState({
     customerId: '',
@@ -34,39 +35,42 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
     amount: '',
     paymentMethod: 'UPI',
     paymentStatus: 'ADVANCE',
-    paymentDate: new Date().toISOString().split('T')[0],
+    paymentDate: businessDate(),
     transactionId: '',
     notes: '',
   });
 
   const loadData = async () => {
+    const id = ++requestId.current;
     setLoading(true);
-    const resolvedDomain = domainFilter ? domainFilter : activeTab !== 'ALL' ? activeTab : undefined;
+    const domain = domainFilter || (activeTab === 'ALL' ? undefined : activeTab);
     try {
-      const [pRes, clientRes, sRes] = await Promise.all([
-        paymentApi.getAll({
-          domain: resolvedDomain,
-          search: search || undefined,
-        }),
-        paymentApi.getByClient({
-          domain: resolvedDomain,
-          search: search || undefined,
-        }),
-        paymentApi.getFinanceSummary({ domain: resolvedDomain }),
-      ]);
-      setPayments(pRes.data.data);
-      setClientPayments(clientRes.data.data || []);
-      setSummary(sRes.data.data);
-    } catch (err) {
-      toast.error('Failed to load payments');
+      // One snapshot supplies the cards, the client rows and the full transaction list.
+      const { data } = await paymentApi.getByClient({ domain });
+      const totals = data.summary || (await paymentApi.getFinanceSummary({ domain })).data.data;
+      if (id !== requestId.current) return;
+      setAccounts(data.data || []);
+      setSummary(totals);
+    } catch {
+      if (id === requestId.current) {
+        setAccounts([]);
+        setSummary(null);
+        toast.error('Failed to load payments');
+      }
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
   };
 
-  useEffect(() => {
-    loadData();
-  }, [search, activeTab, domainFilter]);
+  useEffect(() => { loadData(); }, [activeTab, domainFilter]);
+
+  const q = search.trim().toLowerCase();
+  const matches = (...values: any[]) => !q || values.some(value => String(value || '').toLowerCase().includes(q));
+  const clientPayments = accounts.filter(row => matches(row.customer.fullName, row.customer.phone,
+    ...row.projects.map((p: any) => p.name)));
+  const payments = accounts.flatMap(row => row.payments.map((p: any) => ({ ...p, customer: row.customer })))
+    .filter(p => matches(p.customer.fullName, p.customer.phone, p.project?.name, p.contract?.contractNumber, p.transactionId, p.reference))
+    .sort((a, b) => b.paymentDate.localeCompare(a.paymentDate));
 
   const toggleClientExpand = (customerId: string) => {
     setExpandedClients(prev => ({
@@ -75,116 +79,49 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
     }));
   };
 
-  const openCreateForCustomer = async (customerId: string, defaultProjectId?: string) => {
-    const targetDomain = domainFilter || (activeTab === 'FASHION' ? 'FASHION' : 'WEDDING');
-    setEditingPayment(null);
-    setForm({
-      customerId,
-      projectId: defaultProjectId || '',
-      contractId: '',
-      domain: targetDomain,
-      amount: '',
-      paymentMethod: 'UPI',
-      paymentStatus: 'ADVANCE',
-      paymentDate: new Date().toISOString().split('T')[0],
-      transactionId: '',
-      notes: '',
-    });
-
-    try {
-      const [cRes, prjRes, conRes] = await Promise.all([
-        customerApi.getAll({ clientType: targetDomain, limit: 100 }),
-        projectApi.getAll({ type: targetDomain, limit: 100 }),
-        contractApi.getAll(),
-      ]);
-      const custs = cRes.data.data || [];
-      const prjs = prjRes.data.data || [];
-      setCustomers(custs);
-      setProjects(prjs);
-      setContracts(conRes.data.data || []);
-
-      if (!defaultProjectId) {
-        const clientProjects = prjs.filter((p: any) => p.customerId === customerId);
-        if (clientProjects.length === 1) {
-          setForm((prev) => ({ ...prev, projectId: clientProjects[0].id }));
-        }
-      }
-    } catch {}
-
-    setIsModalOpen(true);
+  const loadOptions = async (domain: string) => {
+    const [clients, response] = await Promise.all([
+      allPages(customerApi.getAll, { clientType: domain }), projectApi.getAll({ type: domain }),
+    ]);
+    const jobs = response.data.data || [];
+    // A returning studio client can have work in both businesses.
+    const choices = new Map(clients.map(c => [c.id, c]));
+    for (const job of jobs) if (job.customer) choices.set(job.customer.id, job.customer);
+    setCustomers([...choices.values()]);
+    setProjects(jobs);
+    return jobs;
   };
 
-  const openCreateModal = async () => {
-    setEditingPayment(null);
-    const targetDomain = domainFilter || (activeTab === 'FASHION' ? 'FASHION' : 'WEDDING');
-    setForm({
-      customerId: '',
-      projectId: '',
-      contractId: '',
-      domain: targetDomain,
-      amount: '',
-      paymentMethod: 'UPI',
-      paymentStatus: 'ADVANCE',
-      paymentDate: new Date().toISOString().split('T')[0],
-      transactionId: '',
-      notes: '',
-    });
-
+  const openCreateForCustomer = async (row?: any) => {
+    const domain = domainFilter || (activeTab !== 'ALL' ? activeTab
+      : row?.projects.length === 1 ? row.projects[0].projectType : row?.customer.clientType || 'WEDDING');
     try {
-      const [cRes, prjRes, conRes] = await Promise.all([
-        customerApi.getAll({ clientType: targetDomain, limit: 100 }),
-        projectApi.getAll({ type: targetDomain, limit: 100 }),
-        contractApi.getAll(),
-      ]);
-      const custs = cRes.data.data || [];
-      const prjs = prjRes.data.data || [];
-      setCustomers(custs);
-      setProjects(prjs);
-      setContracts(conRes.data.data || []);
-      if (custs.length > 0) {
-        const firstCust = custs[0];
-        const clientProjects = prjs.filter((p: any) => p.customerId === firstCust.id);
-        setForm((f) => ({
-          ...f,
-          customerId: firstCust.id,
-          projectId: clientProjects.length === 1 ? clientProjects[0].id : '',
-        }));
-      }
-    } catch {}
-
-    setIsModalOpen(true);
+      const jobs = await loadOptions(domain);
+      const matches = jobs.filter((p: any) => p.customerId === row?.customerId && p.status !== 'CANCELLED');
+      setEditingPayment(null);
+      setForm({
+        customerId: row?.customerId || '', projectId: matches.length === 1 ? matches[0].id : '',
+        contractId: '', domain, amount: '', paymentMethod: 'UPI', paymentStatus: 'ADVANCE',
+        paymentDate: businessDate(), transactionId: '', notes: '',
+      });
+      setIsModalOpen(true);
+    } catch { toast.error('Failed to load clients and projects'); }
   };
 
-  const handleDomainChange = async (newDomain: 'WEDDING' | 'FASHION') => {
+  const handleDomainChange = async (domain: 'WEDDING' | 'FASHION') => {
     try {
-      const [cRes, prjRes] = await Promise.all([
-        customerApi.getAll({ clientType: newDomain, limit: 100 }),
-        projectApi.getAll({ type: newDomain, limit: 100 }),
-      ]);
-      const custs = cRes.data.data || [];
-      const prjs = prjRes.data.data || [];
-      setCustomers(custs);
-      setProjects(prjs);
-      const firstCust = custs[0];
-      const clientProjects = firstCust ? prjs.filter((p: any) => p.customerId === firstCust.id) : [];
-      setForm((prev) => ({
-        ...prev,
-        domain: newDomain,
-        customerId: firstCust?.id || '',
-        projectId: clientProjects.length === 1 ? clientProjects[0].id : '',
-      }));
-    } catch {
-      setForm((prev) => ({ ...prev, domain: newDomain }));
-    }
+      await loadOptions(domain);
+      setForm(prev => ({ ...prev, domain, customerId: '', projectId: '', contractId: '' }));
+    } catch { toast.error('Failed to load this business'); }
   };
 
   const handleClientChange = (newCustomerId: string) => {
     const clientProjects = projects.filter(
-      (p) => p.customerId === newCustomerId && (!form.domain || p.projectType === form.domain)
+      (p) => p.customerId === newCustomerId && p.status !== 'CANCELLED' && (!form.domain || p.projectType === form.domain)
     );
     setForm((prev) => ({
       ...prev,
-      customerId: newCustomerId,
+      customerId: newCustomerId, contractId: '',
       projectId: clientProjects.length === 1 ? clientProjects[0].id : '',
     }));
   };
@@ -193,7 +130,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
     const selectedPrj = projects.find((p) => p.id === newProjectId);
     setForm((prev) => ({
       ...prev,
-      projectId: newProjectId,
+      projectId: newProjectId, contractId: '',
       ...(selectedPrj?.customerId && { customerId: selectedPrj.customerId }),
     }));
   };
@@ -215,68 +152,29 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
     });
 
     try {
-      const [cRes, prjRes, conRes] = await Promise.all([
-        customerApi.getAll({ clientType: domain, limit: 100 }),
-        projectApi.getAll({ type: domain, limit: 100 }),
-        contractApi.getAll(),
-      ]);
-      setCustomers(cRes.data.data || []);
-      setProjects(prjRes.data.data || []);
-      setContracts(conRes.data.data || []);
-    } catch {}
-
-    setIsModalOpen(true);
+      await loadOptions(domain);
+      setIsModalOpen(true);
+    } catch { toast.error('Failed to load payment details'); }
   };
 
-  const selectedClientSummary = clientPayments.find(
-    (c) => c.customerId === form.customerId
-  );
-
-  let targetPending = selectedClientSummary?.totalPending ?? 0;
-  if (form.projectId && selectedClientSummary?.projects) {
-    const prj = selectedClientSummary.projects.find((p: any) => p.id === form.projectId);
-    if (prj) {
-      const prjBudget = Number(prj.budget) || Number(prj.baseBudget) || Number(prj.studioAmount) || 0;
-      if (prjBudget > 0) {
-        const prjPaid = (selectedClientSummary.payments || [])
-          .filter(
-            (p: any) =>
-              p.projectId === form.projectId &&
-              (p.paymentStatus === 'ADVANCE' || p.paymentStatus === 'DONE' || !p.paymentStatus)
-          )
-          .reduce((sum: number, p: any) => sum + Number(p.amount || 0), 0);
-        targetPending = Math.max(0, prjBudget - prjPaid);
-      }
-    }
-  }
-
-  const clientPending = targetPending;
-  const maxAllowedAmount = editingPayment
-    ? clientPending + Number(editingPayment.amount || 0)
-    : clientPending;
+  const selectedAccount = accounts.find(c => c.customerId === form.customerId);
+  const maxAllowedAmount = paymentLimit(projects.find(p => p.id === form.projectId),
+    selectedAccount?.balances?.[form.domain], form, editingPayment);
+  const exceedsBalance = maxAllowedAmount !== null && inPaise(form.amount) > inPaise(maxAllowedAmount);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!form.customerId || !form.amount) {
       toast.error('Client and Amount are required');
       return;
     }
 
-    const amt = Number(form.amount);
-    if (
-      selectedClientSummary &&
-      selectedClientSummary.totalBudget > 0 &&
-      maxAllowedAmount >= 0 &&
-      amt > maxAllowedAmount
-    ) {
-      toast.error(
-        `Cannot receive more than pending amount. Remaining balance is ₹${formatCurrency(
-          maxAllowedAmount
-        )}. You entered ₹${formatCurrency(amt)}.`
-      );
+    if (exceedsBalance) {
+      toast.error('Remaining balance is ' + formatCurrency(maxAllowedAmount));
       return;
     }
-
+    setSaving(true);
     try {
       if (editingPayment) {
         await paymentApi.update(editingPayment.id, {
@@ -299,7 +197,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
       loadData();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Error recording payment');
-    }
+    } finally { setSaving(false); }
   };
 
   const handleDelete = async (id: string) => {
@@ -334,7 +232,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
           <p className="text-sm text-gray-500 mt-0.5">{pageDesc}</p>
         </div>
         <button
-          onClick={openCreateModal}
+          onClick={() => openCreateForCustomer()}
           className="flex items-center gap-2 px-4 py-2.5 bg-[#C59B27] hover:bg-[#b58c1e] text-white rounded-xl text-sm font-semibold shadow-sm transition-all"
         >
           <Plus className="w-4 h-4" /> Record Payment
@@ -351,7 +249,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
             </div>
           </div>
           <p className="text-2xl font-bold text-emerald-600 mt-2">
-            {formatCurrency(summary?.totalReceived || 0)}
+            {summary ? formatCurrency(summary.totalReceived) : '—'}
           </p>
           <p className="text-xs text-gray-400 mt-1">Cleared client collections</p>
         </div>
@@ -364,20 +262,20 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
             </div>
           </div>
           <p className="text-2xl font-bold text-amber-600 mt-2">
-            {formatCurrency(summary?.totalPending || 0)}
+            {summary ? formatCurrency(summary.totalPending) : '—'}
           </p>
           <p className="text-xs text-gray-400 mt-1">Outstanding receivables</p>
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-gray-100 shadow-sm">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Project Volume / Revenue</span>
+            <span className="text-xs font-semibold text-gray-400 uppercase tracking-wider">Contract Value</span>
             <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
               <TrendingUp className="w-4 h-4" />
             </div>
           </div>
           <p className="text-2xl font-bold text-gray-900 mt-2">
-            {formatCurrency(summary?.totalRevenue || 0)}
+            {summary ? formatCurrency(summary.totalContractValue ?? summary.totalRevenue) : '—'}
           </p>
           <p className="text-xs text-gray-400 mt-1">Total contract / project value</p>
         </div>
@@ -457,7 +355,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
                     <th className="py-3 px-4 w-10"></th>
                     <th className="py-3 px-4">Client</th>
                     <th className="py-3 px-4">Associated Shoots / Projects</th>
-                    <th className="py-3 px-4 text-right">Total Shoot Amount</th>
+                    <th className="py-3 px-4 text-right">Contract Value</th>
                     <th className="py-3 px-4 text-right">Paid Amount</th>
                     <th className="py-3 px-4 text-right">Pending Amount</th>
                     <th className="py-3 px-4 text-center">Status</th>
@@ -544,7 +442,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
                           <td className="py-3.5 px-4 text-center" onClick={(e) => e.stopPropagation()}>
                             <div className="flex items-center justify-center gap-1.5">
                               <button
-                                onClick={() => openCreateForCustomer(row.customerId, row.projects[0]?.id)}
+                                onClick={() => openCreateForCustomer(row)}
                                 className="px-2.5 py-1 text-xs font-semibold bg-[#FAF5EB] text-[#9A7318] hover:bg-[#F3E8CE] border border-[#C59B27]/40 rounded-lg transition-all"
                                 title="Record New Payment"
                               >
@@ -569,7 +467,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
                                     Payment History for {row.customer?.fullName} ({row.payments.length} transactions)
                                   </p>
                                   <button
-                                    onClick={() => openCreateForCustomer(row.customerId, row.projects[0]?.id)}
+                                    onClick={() => openCreateForCustomer(row)}
                                     className="px-2.5 py-1 text-xs font-semibold bg-[#C59B27] hover:bg-[#b58c1e] text-white rounded-lg shadow-2xs transition-all"
                                   >
                                     + Record Payment
@@ -620,7 +518,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
                                           </span>
                                         </td>
                                         <td className="py-2.5 px-3 text-right font-bold text-emerald-600">
-                                          {formatCurrency(p.amount)}
+                                          {formatCurrency(receiptAmount(p))}
                                         </td>
                                         <td className="py-2.5 px-3 text-center">
                                           <div className="flex items-center justify-center gap-1">
@@ -660,7 +558,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
               <p className="text-base font-semibold text-gray-700">No client payment summaries found</p>
               <p className="text-xs text-gray-400 mt-1">Record your first client payment to populate financial records.</p>
               <button
-                onClick={openCreateModal}
+                onClick={() => openCreateForCustomer()}
                 className="mt-4 px-4 py-2 bg-[#C59B27] hover:bg-[#b58c1e] text-white text-xs font-semibold rounded-xl transition-all"
               >
                 Record Payment
@@ -741,7 +639,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
                       })()}
                     </td>
                     <td className="py-3.5 px-4 text-right font-bold text-emerald-600">
-                      {formatCurrency(p.amount)}
+                      {formatCurrency(receiptAmount(p))}
                     </td>
                     <td className="py-3.5 px-4 text-center">
                       <div className="flex items-center justify-center gap-1">
@@ -772,7 +670,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
             <p className="text-base font-semibold text-gray-700">No payments found</p>
             <p className="text-xs text-gray-400 mt-1">Record your first client payment to populate financial records.</p>
             <button
-              onClick={openCreateModal}
+              onClick={() => openCreateForCustomer()}
               className="mt-4 px-4 py-2 bg-[#C59B27] hover:bg-[#b58c1e] text-white text-xs font-semibold rounded-xl transition-all"
             >
               Record Payment
@@ -791,7 +689,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-gray-700 mb-1">Business Domain *</label>
-              {domainFilter ? (
+              {domainFilter || editingPayment ? (
                 <div className="w-full px-3 py-2 text-xs border border-gray-200 rounded-lg bg-gray-50 text-gray-700 font-medium flex items-center gap-1.5 cursor-not-allowed">
                   {form.domain === 'FASHION' ? (
                     <>
@@ -875,26 +773,31 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
                   )
                   .map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({formatCurrency(p.budget)})
+                      {p.name} ({formatCurrency(p.contractAmount ?? p.budget)})
                     </option>
                   ))}
               </select>
+              {form.customerId && !form.projectId && !form.contractId && (
+                <p className="mt-1 text-xs text-gray-500">
+                  Direct payments reduce the client's balance for this business. Select a project to apply the payment to that booking.
+                </p>
+              )}
             </div>
 
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="block text-xs font-medium text-gray-700">Amount (₹) *</label>
-                {selectedClientSummary && selectedClientSummary.totalBudget > 0 && (
+                {maxAllowedAmount !== null && (
                   <span className="text-[11px] text-gray-500">
-                    Remaining: <strong className="text-[#C59B27]">₹{formatCurrency(maxAllowedAmount)}</strong>
+                    Remaining: <strong className="text-[#C59B27]">{formatCurrency(maxAllowedAmount)}</strong>
                   </span>
                 )}
               </div>
               <input
                 type="number"
                 required
-                min={1}
-                step="any"
+                min={0.01}
+                step="0.01"
                 value={form.amount}
                 onKeyDown={(e) => {
                   if (['e', 'E', '+', '-'].includes(e.key)) {
@@ -909,18 +812,14 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
                 }}
                 placeholder="50000"
                 className={`w-full px-3 py-2 text-xs border rounded-lg outline-none transition-colors ${
-                  selectedClientSummary &&
-                  selectedClientSummary.totalBudget > 0 &&
-                  Number(form.amount) > maxAllowedAmount
+                  exceedsBalance
                     ? 'border-rose-400 focus:border-rose-500 bg-rose-50/20'
                     : 'border-gray-200 focus:border-[#C59B27]'
                 }`}
               />
-              {selectedClientSummary &&
-                selectedClientSummary.totalBudget > 0 &&
-                Number(form.amount) > maxAllowedAmount && (
+              {exceedsBalance && (
                   <p className="text-[11px] text-rose-600 font-semibold mt-1">
-                    ⚠️ Cannot receive more than pending amount of ₹{formatCurrency(maxAllowedAmount)}
+                    ⚠️ Cannot receive more than pending amount of {formatCurrency(maxAllowedAmount)}
                   </p>
                 )}
             </div>
@@ -1000,9 +899,10 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
             </button>
             <button
               type="submit"
+              disabled={saving || exceedsBalance}
               className="px-5 py-2 text-xs font-semibold bg-[#C59B27] hover:bg-[#b58c1e] text-white rounded-xl shadow-sm transition-all"
             >
-              {editingPayment ? 'Save Changes' : 'Record Payment'}
+              {saving ? 'Saving…' : editingPayment ? 'Save Changes' : 'Record Payment'}
             </button>
           </div>
         </form>
