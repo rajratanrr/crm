@@ -1,3 +1,4 @@
+import { money, sumMoney } from '../lib/finance';
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
 import { PrismaClient, BusinessDomain } from '@prisma/client';
@@ -27,7 +28,7 @@ export const getExpenses = asyncHandler(async (req: Request, res: Response) => {
     orderBy: { expenseDate: 'desc' },
   });
 
-  const totalAmount = expenses.reduce((acc, e) => acc + Number(e.amount), 0);
+  const totalAmount = sumMoney(expenses, e => e.amount);
 
   res.json({
     success: true,
@@ -50,7 +51,7 @@ export const createExpense = asyncHandler(async (req: Request, res: Response) =>
       expenseNumber,
       category,
       domain: domain as BusinessDomain,
-      amount: Number(amount),
+      amount: money(amount, 'Expense', true),
       expenseDate: new Date(expenseDate),
       paymentMethod,
       vendor,
@@ -65,7 +66,7 @@ export const updateExpense = asyncHandler(async (req: Request, res: Response) =>
   const { id } = req.params;
   const data = { ...req.body };
   if (data.expenseDate) data.expenseDate = new Date(data.expenseDate);
-  if (data.amount !== undefined) data.amount = Number(data.amount);
+  if (data.amount !== undefined) data.amount = money(data.amount, 'Expense', true);
   delete data.id;
   delete data.createdAt;
   delete data.updatedAt;
