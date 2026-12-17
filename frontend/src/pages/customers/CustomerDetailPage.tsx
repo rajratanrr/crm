@@ -1,3 +1,4 @@
+import { businessDate, receiptAmount } from '../../lib/finance';
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Phone, Mail, MapPin, Plus, IndianRupee, Trash2 } from 'lucide-react';
@@ -24,7 +25,7 @@ export default function CustomerDetailPage() {
     projectId: '',
     paymentMethod: 'UPI',
     paymentType: 'ADVANCE',
-    paymentDate: new Date().toISOString().split('T')[0],
+    paymentDate: businessDate(),
     transactionId: '',
     notes: '',
   });
@@ -42,18 +43,21 @@ export default function CustomerDetailPage() {
   }, [id]);
 
   const openPaymentModal = async () => {
+    let defaultProject = '';
     try {
       const res = await projectApi.getAll({ customerId: id, limit: 100 });
-      setCustomerProjects(res.data.data || []);
+      const projects = (res.data.data || []).filter((p: any) => p.status !== 'CANCELLED');
+      setCustomerProjects(projects);
+      if (projects.length === 1) defaultProject = projects[0].id;
     } catch {
       setCustomerProjects([]);
     }
     setPaymentForm({
       amount: '',
-      projectId: '',
+      projectId: defaultProject,
       paymentMethod: 'UPI',
       paymentType: (customer?.totalPaid || 0) > 0 ? 'INSTALLMENT' : 'ADVANCE',
-      paymentDate: new Date().toISOString().split('T')[0],
+      paymentDate: businessDate(),
       transactionId: '',
       notes: '',
     });
@@ -73,6 +77,7 @@ export default function CustomerDetailPage() {
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (paymentSubmitting) return;
     const amt = parseFloat(paymentForm.amount);
     if (isNaN(amt) || amt <= 0) {
       toast.error('Please enter a valid payment amount greater than ₹0');
@@ -84,6 +89,7 @@ export default function CustomerDetailPage() {
       await paymentApi.create({
         customerId: customer.id,
         projectId: paymentForm.projectId || undefined,
+        domain: customer.clientType,
         amount: amt,
         paymentMethod: paymentForm.paymentMethod,
         paymentType: paymentForm.paymentType,
@@ -260,7 +266,7 @@ export default function CustomerDetailPage() {
           {tab === 'payments' && (
             <div className="space-y-3">
               <div className="flex items-center justify-between pb-2 border-b border-gray-100">
-                <p className="text-xs text-gray-500">All logged payments received from this client</p>
+                <p className="text-xs text-gray-500">Payment history including pending records</p>
                 <button
                   onClick={openPaymentModal}
                   className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200 rounded-lg transition-all"
@@ -271,9 +277,9 @@ export default function CustomerDetailPage() {
               {customer.payments?.map((p: any) => (
                 <div key={p.id} className="flex justify-between items-center p-3 bg-gray-50 rounded-xl border border-gray-100">
                   <div>
-                    <p className="text-sm font-bold text-emerald-600">{formatCurrency(Number(p.amount))}</p>
+                    <p className="text-sm font-bold text-emerald-600">{formatCurrency(receiptAmount(p))}</p>
                     <p className="text-xs text-gray-600 mt-0.5">
-                      {p.paymentMethod?.replace(/_/g, ' ')} &bull; {p.paymentType?.replace(/_/g, ' ')}
+                      {p.paymentStatus || 'RECEIVED'} &bull; {p.paymentMethod?.replace(/_/g, ' ')} &bull; {p.paymentType?.replace(/_/g, ' ')}
                     </p>
                     {p.transactionId && (
                       <p className="text-[11px] text-gray-400 font-mono mt-0.5">Ref: {p.transactionId}</p>
@@ -352,8 +358,8 @@ export default function CustomerDetailPage() {
               <input
                 required
                 type="number"
-                min="1"
-                step="any"
+                min="0.01"
+                step="0.01"
                 placeholder="Enter amount paid"
                 value={paymentForm.amount}
                 onChange={(e) => setPaymentForm({ ...paymentForm, amount: e.target.value })}
@@ -375,7 +381,7 @@ export default function CustomerDetailPage() {
                 <option value="">General Client Payment (No project linked)</option>
                 {customerProjects.map((p) => (
                   <option key={p.id} value={p.id}>
-                    {p.name} ({p.projectNumber}) — Budget: ₹{Number(p.budget).toLocaleString('en-IN')}
+                    {p.name} ({p.projectNumber}) — Due {formatCurrency(p.remainingAmount)}
                   </option>
                 ))}
               </select>
