@@ -1,3 +1,4 @@
+import { receiptAmount } from '../../lib/finance';
 import { useEffect, useState, useCallback } from 'react';
 import {
   Search, Users, Plus, Phone, Mail, Building2, MapPin,
@@ -5,7 +6,7 @@ import {
   Edit2, ChevronRight, TrendingUp, Loader2, Trash2,
   Shirt, Calendar, Clock, Link2,
 } from 'lucide-react';
-import { customerApi, fashionApi, modelApi } from '../../services/api';
+import { allPages, customerApi, fashionApi, modelApi } from '../../services/api';
 import { formatCurrency, formatDate } from '../../lib/utils';
 import { useAutoSync } from '../../hooks/useAutoSync';
 import Modal from '../../components/ui/Modal';
@@ -90,8 +91,7 @@ export default function FashionClientsPage() {
 
   const loadClients = useCallback(async () => {
     try {
-      const { data } = await customerApi.getAll({ clientType: 'FASHION', search: search || undefined });
-      setClients(data.data || []);
+      setClients(await allPages(customerApi.getAll, { clientType: 'FASHION', search: search || undefined }));
     } catch {
       // Background auto-sync fail silently
     } finally {
@@ -577,7 +577,7 @@ function ClientDetail({
           <div className="grid grid-cols-2 gap-3">
             {[
               { label: 'Total Contract Value', value: formatCurrency(summary.totalContractValue ?? 0), color: 'text-gray-900' },
-              { label: 'Total Received (ADVANCE + DONE)', value: formatCurrency(summary.totalReceived ?? 0), color: 'text-emerald-600' },
+              { label: 'Net receipts', value: formatCurrency(summary.totalReceived ?? 0), color: 'text-emerald-600' },
               { label: 'Total Pending', value: formatCurrency(summary.totalPending ?? 0), color: 'text-amber-600' },
               { label: 'Total Garments Sent', value: `${summary.totalGarments ?? 0} pieces`, color: 'text-purple-600' },
               ...(client.projectAmount && Number(client.projectAmount) > 0
@@ -656,7 +656,7 @@ function ClientDetail({
                         {p.status?.replace(/_/g, ' ')}
                       </span>
                       <div className="text-right">
-                        <p className="text-sm font-bold text-gray-900">{formatCurrency(p.budget)}</p>
+                        <p className="text-sm font-bold text-gray-900">{formatCurrency(p.contractAmount ?? p.budget)}</p>
                         <p className="text-[10px] text-gray-400">Contract</p>
                       </div>
                     </div>
@@ -708,7 +708,7 @@ function ClientDetail({
                       <span className="text-gray-400">{formatDate(pay.paymentDate)}</span>
                       {pay.notes && <span className="text-gray-400 italic">{pay.notes}</span>}
                     </div>
-                    <span className="font-bold text-gray-900">{formatCurrency(pay.amount)}</span>
+                    <span className="font-bold text-gray-900">{formatCurrency(receiptAmount(pay))}</span>
                   </div>
                 );
               })}
