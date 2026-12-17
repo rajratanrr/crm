@@ -1,10 +1,11 @@
+import { businessDate, inPaise, moneySum } from '../../lib/finance';
 import { useEffect, useState } from 'react';
 import {
   Search, Plus, FileText, Printer, Trash2, ExternalLink,
   CheckCircle2, Clock, AlertCircle, IndianRupee, Eye, Building2,
   Calendar, ArrowUpRight, Edit2
 } from 'lucide-react';
-import { invoiceApi, contractApi, formatCurrency, formatDate } from '../../services/api';
+import { invoiceApi, contractApi, allPages, formatCurrency, formatDate } from '../../services/api';
 import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
 
@@ -23,7 +24,7 @@ export default function InvoicesPage() {
   const [form, setForm] = useState({
     contractId: '',
     customerId: '',
-    issueDate: new Date().toISOString().split('T')[0],
+    issueDate: businessDate(),
     dueDate: new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0],
     subtotal: 0,
     discount: 0,
@@ -38,15 +39,15 @@ export default function InvoicesPage() {
     setLoading(true);
     try {
       const [invRes, conRes] = await Promise.all([
-        invoiceApi.getAll({
+        allPages(invoiceApi.getAll, {
           search: search.trim() || undefined,
           status: statusFilter !== 'ALL' ? statusFilter : undefined,
           domain: domainFilter !== 'ALL' ? domainFilter : undefined,
         }),
-        contractApi.getAll(),
+        allPages(contractApi.getAll),
       ]);
-      setInvoices(invRes.data?.data || []);
-      setContracts(conRes.data?.data || []);
+      setInvoices(invRes);
+      setContracts(conRes);
     } catch {
       toast.error('Failed to load invoices');
     } finally {
@@ -68,7 +69,7 @@ export default function InvoicesPage() {
     setForm({
       contractId: '',
       customerId: '',
-      issueDate: new Date().toISOString().split('T')[0],
+      issueDate: businessDate(),
       dueDate: new Date(Date.now() + 14 * 86400000).toISOString().split('T')[0],
       subtotal: 0,
       discount: 0,
@@ -83,7 +84,7 @@ export default function InvoicesPage() {
     setForm({
       contractId: inv.contractId || '',
       customerId: inv.customerId || '',
-      issueDate: inv.issueDate ? inv.issueDate.split('T')[0] : new Date().toISOString().split('T')[0],
+      issueDate: inv.issueDate ? inv.issueDate.split('T')[0] : businessDate(),
       dueDate: inv.dueDate ? inv.dueDate.split('T')[0] : '',
       subtotal: Number(inv.subtotal) || 0,
       discount: Number(inv.discount) || 0,
@@ -99,14 +100,16 @@ export default function InvoicesPage() {
       setForm((f) => ({ ...f, contractId: '', customerId: '', subtotal: 0 }));
       return;
     }
-    const finalAmt = Number(c.finalAmount || c.totalAmount || 0);
+    // The signed amount already includes any agreed tax and discount.
+    const finalAmt = Number(c.finalAmount ?? c.totalAmount ?? 0);
+    const reconciles = inPaise(c.subtotal) - inPaise(c.discount) + inPaise(c.tax) === inPaise(finalAmt);
     setForm((f) => ({
       ...f,
       contractId,
       customerId: c.customerId,
-      subtotal: finalAmt,
-      discount: 0,
-      tax: Math.round(finalAmt * 0.18), // Default 18% GST estimate
+      subtotal: reconciles ? Number(c.subtotal) : finalAmt,
+      discount: reconciles ? Number(c.discount) : 0,
+      tax: reconciles ? Number(c.tax) : 0,
     }));
   };
 
@@ -118,7 +121,6 @@ export default function InvoicesPage() {
     }
     setSaving(true);
     try {
-      const netTotal = Number(form.subtotal) - Number(form.discount || 0) + Number(form.tax || 0);
       if (editingInvoice) {
         await invoiceApi.update(editingInvoice.id, {
           contractId: form.contractId || editingInvoice.contractId,
@@ -128,7 +130,6 @@ export default function InvoicesPage() {
           subtotal: Number(form.subtotal),
           discount: Number(form.discount || 0),
           tax: Number(form.tax || 0),
-          total: netTotal,
           status: form.status,
         });
         toast.success('Invoice updated successfully');
@@ -175,17 +176,12 @@ export default function InvoicesPage() {
     }
   };
 
-  // Metrics
-  const totalInvoiced = invoices.reduce((s, i) => s + Number(i.total || 0), 0);
-  const paidInvoiced = invoices
-    .filter((i) => i.status === 'PAID')
-    .reduce((s, i) => s + Number(i.total || 0), 0);
-  const pendingInvoiced = invoices
-    .filter((i) => i.status === 'DRAFT' || i.status === 'SENT')
-    .reduce((s, i) => s + Number(i.total || 0), 0);
-  const overdueInvoiced = invoices
-    .filter((i) => i.status === 'OVERDUE')
-    .reduce((s, i) => s + Number(i.total || 0), 0);
+  // Document totals are separate from the cash ledger. Never count cancelled bills.
+  const activeInvoices = invoices.filter(i => i.status !== 'CANCELLED');
+  const totalInvoiced = moneySum(activeInvoices, i => i.total);
+  const paidInvoiced = moneySum(invoices.filter(i => i.status === 'PAID'), i => i.total);
+  const pendingInvoiced = moneySum(invoices.filter(i => ['DRAFT', 'SENT'].includes(i.status)), i => i.total);
+  const overdueInvoiced = moneySum(invoices.filter(i => i.status === 'OVERDUE'), i => i.total);
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
@@ -215,19 +211,19 @@ export default function InvoicesPage() {
         <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs">
           <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Total Invoiced</p>
           <p className="text-xl font-bold text-gray-900 mt-1">{formatCurrency(totalInvoiced)}</p>
-          <p className="text-xs text-gray-400 mt-0.5">{invoices.length} invoices generated</p>
+          <p className="text-xs text-gray-400 mt-0.5">{activeInvoices.length} non-cancelled invoices</p>
         </div>
         <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs">
-          <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Paid / Cleared</p>
+          <p className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Invoices marked paid</p>
           <p className="text-xl font-bold text-emerald-600 mt-1">{formatCurrency(paidInvoiced)}</p>
           <p className="text-xs text-gray-400 mt-0.5">
             {invoices.filter((i) => i.status === 'PAID').length} invoices settled
           </p>
         </div>
         <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs">
-          <p className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">Pending Payment</p>
+          <p className="text-[10px] font-bold text-amber-600 uppercase tracking-wider">Draft and sent invoices</p>
           <p className="text-xl font-bold text-amber-600 mt-1">{formatCurrency(pendingInvoiced)}</p>
-          <p className="text-xs text-gray-400 mt-0.5">Draft or Sent to client</p>
+          <p className="text-xs text-gray-400 mt-0.5">Face value before receipts</p>
         </div>
         <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-xs">
           <p className="text-[10px] font-bold text-red-500 uppercase tracking-wider">Overdue</p>
@@ -467,7 +463,7 @@ export default function InvoicesPage() {
               <input
                 type="number"
                 min={0}
-                step="any"
+                step="0.01"
                 required
                 value={form.subtotal || ''}
                 onKeyDown={(e) => {
@@ -482,7 +478,7 @@ export default function InvoicesPage() {
               <input
                 type="number"
                 min={0}
-                step="any"
+                step="0.01"
                 value={form.discount || ''}
                 onKeyDown={(e) => {
                   if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
@@ -496,7 +492,7 @@ export default function InvoicesPage() {
               <input
                 type="number"
                 min={0}
-                step="any"
+                step="0.01"
                 value={form.tax || ''}
                 onKeyDown={(e) => {
                   if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
@@ -511,7 +507,7 @@ export default function InvoicesPage() {
           <div className="p-3 bg-amber-50/60 border border-amber-200/60 rounded-xl flex items-center justify-between text-xs">
             <span className="font-semibold text-gray-700">Calculated Net Total:</span>
             <span className="text-base font-bold text-[#C59B27]">
-              {formatCurrency(Number(form.subtotal) - Number(form.discount || 0) + Number(form.tax || 0))}
+              {formatCurrency((inPaise(form.subtotal) - inPaise(form.discount) + inPaise(form.tax)) / 100)}
             </span>
           </div>
 
@@ -524,7 +520,7 @@ export default function InvoicesPage() {
             >
               <option value="DRAFT">DRAFT (Draft copy)</option>
               <option value="SENT">SENT (Dispatched to client)</option>
-              <option value="PAID">PAID (Payment collected)</option>
+              <option value="PAID">PAID (record receipts in Payments)</option>
               <option value="OVERDUE">OVERDUE</option>
             </select>
           </div>
