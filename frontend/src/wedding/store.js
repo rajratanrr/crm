@@ -1,5 +1,7 @@
+import { businessDate, moneySum, receiptAmount } from '../lib/finance';
 import { create } from 'zustand';
 import {
+  allPages,
   customerApi,
   projectApi,
   leadApi,
@@ -42,7 +44,8 @@ const mapDbCustomerToClient = (c) => {
 
 const mapDbProjectToProject = (p, existing) => {
   const paymentsList = p.payments || [];
-  const amountPaid = paymentsList.reduce((sum, pay) => sum + Number(pay.amount || 0), 0) || Number(p.totalPaid || 0);
+  const amountPaid = p.totalPaid != null ? Number(p.totalPaid) :
+    moneySum(paymentsList.filter(pay => pay.paymentStatus == null || ['ADVANCE', 'DONE'].includes(pay.paymentStatus)), receiptAmount);
 
   const deliverables = (p.deliverables && p.deliverables.length > 0)
     ? p.deliverables.map((d) => {
@@ -88,7 +91,7 @@ const mapDbProjectToProject = (p, existing) => {
     id: p.id,
     name: p.name,
     clientId: p.customerId,
-    totalBudget: Number(p.budget || p.contractAmount || 0),
+    totalBudget: Number(p.contractAmount ?? p.budget ?? 0),
     amountPaid,
     status: p.status || 'PLANNING',
     weddingDate: p.weddingDate ? String(p.weddingDate).slice(0, 10) : (p.startDate ? String(p.startDate).slice(0, 10) : ''),
@@ -118,7 +121,7 @@ const mapDbPaymentToPayment = (pay) => ({
   projectId: pay.projectId,
   customerId: pay.customerId,
   contractId: pay.contractId,
-  amount: Number(pay.amount),
+  amount: pay.paymentStatus === 'PENDING' ? 0 : receiptAmount(pay),
   method: pay.paymentMethod === 'BANK_TRANSFER' ? 'Bank' : pay.paymentMethod === 'UPI' ? 'UPI' : pay.paymentMethod === 'CASH' ? 'Cash' : pay.paymentMethod || 'UPI',
   date: pay.paymentDate ? String(pay.paymentDate).slice(0, 10) : (pay.createdAt ? String(pay.createdAt).slice(0, 10) : today),
   description: pay.notes || pay.paymentType || 'Payment',
@@ -157,15 +160,15 @@ export const useStore = create((set, get) => ({
     try {
       set({ isSyncing: true });
       const [customersRes, projectsRes, leadsRes, paymentsRes, teamRes] = await Promise.all([
-        customerApi.getAll({ clientType: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
+        allPages(customerApi.getAll, { clientType: 'WEDDING' }),
         projectApi.getAll({ type: 'WEDDING', projectType: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
         leadApi.getAll({ clientType: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
-        paymentApi.getAll({ domain: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
+        allPages(paymentApi.getAll, { domain: 'WEDDING' }),
         employeeApi.getAll({ limit: 100 }).catch(() => ({ data: { data: [] } })),
       ]);
 
       // Strictly isolate WEDDING domain only — never mix with Fashion
-      const rawCustomers = (customersRes.data?.data || []).filter(
+      const rawCustomers = customersRes.filter(
         (c) => c.clientType === 'WEDDING'
       );
       const rawProjects = (projectsRes.data?.data || []).filter(
@@ -174,7 +177,7 @@ export const useStore = create((set, get) => ({
       const rawLeads = (leadsRes.data?.data || []).filter(
         (l) => l.clientType === 'WEDDING' || (!l.clientType && l.eventType)
       );
-      const rawPayments = (paymentsRes.data?.data || []).filter(
+      const rawPayments = paymentsRes.filter(
         (pay) => pay.domain === 'WEDDING' || pay.project?.projectType === 'WEDDING'
       );
       const rawTeam = teamRes.data?.data || [];
@@ -443,6 +446,7 @@ export const useStore = create((set, get) => ({
       console.error('Failed to create project in PostgreSQL database:', err?.response?.data || err);
       // Remove optimistic entry on failure
       set((s) => ({ projects: s.projects.filter((x) => x.id !== tempId) }));
+      throw err;
     }
     return null;
   },
@@ -484,7 +488,7 @@ export const useStore = create((set, get) => ({
             payload.status = statusMap[payload.status] || 'PLANNING';
           }
         }
-        await projectApi.update(id, payload).catch((err) => console.warn('Project update warning:', err));
+        await projectApi.update(id, payload);
       }
 
       // Sync shoot events and crew assignments if provided
@@ -557,8 +561,8 @@ export const useStore = create((set, get) => ({
       await get().fetchFromDb();
       return true;
     } catch (err) {
-      console.error('Failed to update project in PostgreSQL database:', err?.response?.data || err);
-      return false;
+      if (existingProject) set(s => ({ projects: s.projects.map(p => p.id === id ? existingProject : p) }));
+      throw err;
     }
   },
 
@@ -677,10 +681,10 @@ export const useStore = create((set, get) => ({
       const payload = {
         customerId,
         projectId: pay.projectId,
-        amount: Number(pay.amount),
+        amount: pay.paymentStatus === 'PENDING' ? 0 : receiptAmount(pay),
         paymentMethod: pay.method === 'UPI' ? 'UPI' : pay.method === 'Bank' ? 'BANK_TRANSFER' : pay.method === 'Cash' ? 'CASH' : 'OTHER',
         paymentType: 'MID_PAYMENT',
-        paymentDate: pay.date || new Date().toISOString(),
+        paymentDate: pay.date || businessDate(),
         reference: pay.reference || undefined,
         notes: pay.description || undefined,
         domain: 'WEDDING',

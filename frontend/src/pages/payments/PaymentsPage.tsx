@@ -1,6 +1,7 @@
+import { businessDate, receiptAmount } from '../../lib/finance';
 import { useEffect, useState } from 'react';
 import { Plus, Search, IndianRupee, TrendingUp, Clock } from 'lucide-react';
-import { paymentApi, contractApi, customerApi } from '../../services/api';
+import { paymentApi, contractApi, allPages } from '../../services/api';
 import { formatCurrency, formatDate } from '../../lib/utils';
 import KPICard from '../../components/ui/KPICard';
 import Modal from '../../components/ui/Modal';
@@ -13,17 +14,17 @@ export default function PaymentsPage() {
   const [search, setSearch] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [contracts, setContracts] = useState<any[]>([]);
-  const [form, setForm] = useState({ contractId: '', customerId: '', amount: 0, paymentMethod: 'UPI', paymentType: 'INSTALLMENT', paymentDate: new Date().toISOString().split('T')[0], transactionId: '' });
+  const [form, setForm] = useState({ contractId: '', customerId: '', amount: 0, paymentMethod: 'UPI', paymentType: 'INSTALLMENT', paymentDate: businessDate(), transactionId: '' });
 
   const load = async () => {
     try {
-      const [p, s] = await Promise.all([paymentApi.getAll({ search }), paymentApi.getStats()]);
-      setPayments(p.data.data); setStats(s.data.data);
-    } catch {} finally { setLoading(false); }
+      const [p, s] = await Promise.all([allPages(paymentApi.getAll, { search }), paymentApi.getStats()]);
+      setPayments(p); setStats(s.data.data);
+    } catch { toast.error('Failed to load payments'); } finally { setLoading(false); }
   };
   useEffect(() => { load(); }, [search]);
 
-  useEffect(() => { if (showModal) contractApi.getAll({ limit: '200' }).then(r => setContracts(r.data.data)).catch(()=>{}); }, [showModal]);
+  useEffect(() => { if (showModal) allPages(contractApi.getAll).then(setContracts).catch(()=>{}); }, [showModal]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,9 +56,9 @@ export default function PaymentsPage() {
             <tr key={p.id} className="border-b border-gray-50 hover:bg-gray-50">
               <td className="px-4 py-3 text-sm text-gray-900">{p.customer?.fullName}</td>
               <td className="px-4 py-3 text-sm text-indigo-600">{p.contract?.contractNumber}</td>
-              <td className="px-4 py-3 text-sm font-bold text-green-600">{formatCurrency(Number(p.amount))}</td>
+              <td className="px-4 py-3 text-sm font-bold text-green-600">{formatCurrency(receiptAmount(p))}</td>
               <td className="px-4 py-3 text-sm text-gray-600">{p.paymentMethod}</td>
-              <td className="px-4 py-3 text-sm text-gray-600">{p.paymentType?.replace(/_/g, ' ')}</td>
+              <td className="px-4 py-3 text-sm text-gray-600">{p.paymentStatus || 'RECEIVED'} · {p.paymentType?.replace(/_/g, ' ')}</td>
               <td className="px-4 py-3 text-sm text-gray-600">{formatDate(p.paymentDate)}</td>
               <td className="px-4 py-3 text-sm text-gray-400">{p.transactionId || '-'}</td>
             </tr>))}

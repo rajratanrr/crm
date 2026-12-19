@@ -1,3 +1,4 @@
+import { billTotal, money } from '../lib/finance';
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
 
@@ -55,11 +56,10 @@ export const getInvoices = asyncHandler(async (req: Request, res: Response) => {
   if (contractId) where.contractId = contractId;
 
   if (domain && (domain === 'WEDDING' || domain === 'FASHION')) {
-    where.contract = {
-      project: {
-        projectType: domain,
-      },
-    };
+    where.contract = { OR: [
+      { project: { projectType: domain } },
+      { projectId: null, customer: { clientType: domain } },
+    ] };
   }
 
   if (search && String(search).trim()) {
@@ -79,7 +79,7 @@ export const getInvoices = asyncHandler(async (req: Request, res: Response) => {
       where,
       skip,
       take,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: invoiceIncludes,
     }),
     prisma.invoice.count({ where }),
@@ -122,27 +122,17 @@ export const getInvoice = asyncHandler(async (req: Request, res: Response) => {
 
 export const createInvoice = asyncHandler(async (req: Request, res: Response) => {
   const { contractId } = req.body;
-  let customerId = req.body.customerId;
-
-  if (!customerId && contractId) {
-    const contract = await prisma.contract.findUnique({
-      where: { id: contractId },
-      select: { customerId: true },
-    });
-    if (contract?.customerId) {
-      customerId = contract.customerId;
-    }
+  const contract = await prisma.contract.findUnique({ where: { id: contractId }, select: { customerId: true } });
+  if (!contract || req.body.customerId && req.body.customerId !== contract.customerId) {
+    throw ApiError.badRequest('Invoice and contract must belong to the same client');
   }
-
-  if (!customerId) {
-    throw ApiError.badRequest('Customer ID is required');
-  }
+  const customerId = contract.customerId;
 
   const invoiceNumber = await generateInvoiceNumber();
-  const subtotal = Number(req.body.subtotal) || 0;
-  const discount = Number(req.body.discount) || 0;
-  const tax = Number(req.body.tax) || 0;
-  const total = subtotal - discount + tax;
+  const subtotal = money(req.body.subtotal ?? 0, 'Subtotal');
+  const discount = money(req.body.discount ?? 0, 'Discount');
+  const tax = money(req.body.tax ?? 0, 'Tax');
+  const total = billTotal(subtotal, discount, tax);
 
   const invoice = await prisma.invoice.create({
     data: {
@@ -167,6 +157,15 @@ export const createInvoice = asyncHandler(async (req: Request, res: Response) =>
 export const updateInvoice = asyncHandler(async (req: Request, res: Response) => {
   const data: any = { ...req.body };
 
+  if (data.contractId || data.customerId) {
+    const invoice = await prisma.invoice.findUnique({ where: { id: req.params.id } });
+    if (!invoice) throw ApiError.notFound('Invoice not found');
+    const contract = await prisma.contract.findUnique({ where: { id: data.contractId || invoice.contractId } });
+    if (!contract || (data.customerId && data.customerId !== contract.customerId)) {
+      throw ApiError.badRequest('Invoice and contract must belong to the same client');
+    }
+    data.customerId = contract.customerId;
+  }
   if (data.issueDate) data.issueDate = new Date(data.issueDate);
   if (data.dueDate) data.dueDate = new Date(data.dueDate);
 
@@ -174,13 +173,13 @@ export const updateInvoice = asyncHandler(async (req: Request, res: Response) =>
     const existing = await prisma.invoice.findUnique({ where: { id: req.params.id } });
     if (!existing) throw ApiError.notFound('Invoice not found');
 
-    const subtotal = data.subtotal !== undefined ? Number(data.subtotal) : Number(existing.subtotal);
-    const discount = data.discount !== undefined ? Number(data.discount) : Number(existing.discount);
-    const tax = data.tax !== undefined ? Number(data.tax) : Number(existing.tax);
+    const subtotal = data.subtotal !== undefined ? money(data.subtotal, 'Subtotal') : Number(existing.subtotal);
+    const discount = data.discount !== undefined ? money(data.discount, 'Discount') : Number(existing.discount);
+    const tax = data.tax !== undefined ? money(data.tax, 'Tax') : Number(existing.tax);
     data.subtotal = subtotal;
     data.discount = discount;
     data.tax = tax;
-    data.total = subtotal - discount + tax;
+    data.total = billTotal(subtotal, discount, tax);
   }
 
   const invoice = await prisma.invoice.update({

@@ -253,15 +253,20 @@ export const searchApi = {
   search: (query: string) => api.get(`/search?q=${encodeURIComponent(query)}`),
 };
 
-// Format currency
-export const formatCurrency = (amount: number | string | null | undefined): string => {
-  const num = Number(amount) || 0;
-  return new Intl.NumberFormat('en-IN', {
-    style: 'currency',
-    currency: 'INR',
-    maximumFractionDigits: 0,
-  }).format(num);
-};
+// Use the same precision in reports, lists and forms.
+export { formatCurrency } from '../lib/utils';
+
+// Tables with summary cards must not silently discard the second page.
+export async function allPages(load: (params: any) => Promise<any>, params: Record<string, any> = {}) {
+  const request = (page: number) => load({ ...params, limit: 100, page });
+  const first = await request(1);
+  const rows = [...(first.data.data || [])];
+  for (let page = 2; page <= (first.data.pagination?.pages || 1); page++) {
+    const next = await request(page);
+    rows.push(...next.data.data);
+  }
+  return rows;
+}
 
 // Format date
 export const formatDate = (date: string | Date | null | undefined): string => {

@@ -1,3 +1,4 @@
+import { businessDate } from '../../lib/finance';
 import { useEffect, useState } from 'react';
 import { Plus, Search, IndianRupee, ChartNoAxesCombined, Trash2, Edit2, Filter } from 'lucide-react';
 import { expenseApi, formatCurrency, formatDate } from '../../services/api';
@@ -17,7 +18,7 @@ export default function ExpensesPage() {
     category: 'Equipment Rental',
     domain: 'GENERAL',
     amount: '',
-    expenseDate: new Date().toISOString().split('T')[0],
+    expenseDate: businessDate(),
     paymentMethod: 'BANK_TRANSFER',
     vendor: '',
     description: '',
@@ -49,7 +50,7 @@ export default function ExpensesPage() {
       category: 'Equipment Rental',
       domain: 'GENERAL',
       amount: '',
-      expenseDate: new Date().toISOString().split('T')[0],
+      expenseDate: businessDate(),
       paymentMethod: 'BANK_TRANSFER',
       vendor: '',
       description: '',
@@ -279,7 +280,7 @@ export default function ExpensesPage() {
               <input
                 type="number"
                 required
-                min={1}
+                min="0.01" step="0.01"
                 value={form.amount}
                 onChange={(e) => setForm({ ...form, amount: e.target.value })}
                 placeholder="15000"
