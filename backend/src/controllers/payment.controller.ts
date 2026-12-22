@@ -139,8 +139,7 @@ export const getPaymentsByClient = asyncHandler(async (req: Request, res: Respon
     const projectList = Array.from(entry.projects.values());
     const projectTotalBudget = projectList.reduce((sum, prj) => {
       const b = Number(prj.budget) || 0;
-      if (b > 0) return sum + b;
-      return sum + (Number(prj.baseBudget) || Number(prj.studioAmount) || 0);
+      return sum + b;
     }, 0);
     
     // Total received = payments with ADVANCE or DONE (or legacy without status)
@@ -152,7 +151,7 @@ export const getPaymentsByClient = asyncHandler(async (req: Request, res: Respon
     const pendingPaymentRecords = entry.payments.filter(p => !isReceived(p.paymentStatus));
     const pendingRecordAmount = pendingPaymentRecords.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
 
-    const totalAmount = projectTotalBudget > 0 ? projectTotalBudget : (totalPaid + pendingRecordAmount);
+    const totalAmount = projectList.length ? projectTotalBudget : (totalPaid + pendingRecordAmount);
     const pendingAmount = Math.max(0, totalAmount - totalPaid);
 
     let status = 'CLEARED';
@@ -229,8 +228,7 @@ export const getFinanceSummary = asyncHandler(async (req: Request, res: Response
 
   const totalRevenue = allProjects.reduce((s, p) => {
     const b = Number(p.budget) || 0;
-    if (b > 0) return s + b;
-    return s + (Number(p.baseBudget) || Number(p.studioAmount) || 0);
+    return s + b;
   }, 0);
 
   // Outstanding = total project budgets minus what has been received
@@ -330,7 +328,7 @@ export const createPayment = asyncHandler(async (req: Request, res: Response) =>
       select: { id: true, budget: true, baseBudget: true, studioAmount: true },
     });
     if (project) {
-      const projBudget = Number(project.budget) || Number(project.baseBudget) || Number(project.studioAmount) || 0;
+      const projBudget = Number(project.budget) || 0;
       if (projBudget > 0) {
         const existingPayments = await prisma.payment.findMany({
           where: { projectId: resolvedProjectId },
@@ -360,8 +358,7 @@ export const createPayment = asyncHandler(async (req: Request, res: Response) =>
     if (customerProjects.length > 0) {
       const totalShootAmount = customerProjects.reduce((sum, p) => {
         const b = Number(p.budget) || 0;
-        if (b > 0) return sum + b;
-        return sum + (Number(p.baseBudget) || Number(p.studioAmount) || 0);
+        return sum + b;
       }, 0);
       if (totalShootAmount > 0) {
         const existingPayments = await prisma.payment.findMany({
@@ -430,7 +427,7 @@ export const updatePayment = asyncHandler(async (req: Request, res: Response) =>
         select: { id: true, budget: true, baseBudget: true, studioAmount: true },
       });
       if (project) {
-        const projBudget = Number(project.budget) || Number(project.baseBudget) || Number(project.studioAmount) || 0;
+        const projBudget = Number(project.budget) || 0;
         if (projBudget > 0) {
           const existingPayments = await prisma.payment.findMany({
             where: { projectId: targetPrjId, id: { not: id } },
@@ -459,8 +456,7 @@ export const updatePayment = asyncHandler(async (req: Request, res: Response) =>
       if (customerProjects.length > 0) {
         const totalShootAmount = customerProjects.reduce((sum, p) => {
           const b = Number(p.budget) || 0;
-          if (b > 0) return sum + b;
-          return sum + (Number(p.baseBudget) || Number(p.studioAmount) || 0);
+          return sum + b;
         }, 0);
         if (totalShootAmount > 0) {
           const existingPayments = await prisma.payment.findMany({

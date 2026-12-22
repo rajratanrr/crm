@@ -32,6 +32,9 @@ const roles = [
 
 export default function SettingsPage() {
   const { user: currentUser } = useAuth();
+  const canManageUsers = currentUser?.role === 'OWNER' || currentUser?.role === 'MANAGER';
+  const loginUrl = new URL('/login', window.location.origin).href;
+  const [creating, setCreating] = useState(false);
   const [users, setUsers] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -58,8 +61,9 @@ export default function SettingsPage() {
   };
 
   useEffect(() => {
-    loadUsers();
-  }, []);
+    if (canManageUsers) loadUsers();
+    else setLoading(false);
+  }, [canManageUsers]);
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,11 +71,13 @@ export default function SettingsPage() {
       toast.error('Please enter name, email, and password');
       return;
     }
-    if (form.password.length < 6) {
-      toast.error('Password must be at least 6 characters');
+    if (form.password.length < 8) {
+      toast.error('Password must be at least 8 characters');
       return;
     }
 
+    if (creating) return;
+    setCreating(true);
     try {
       await userAccountApi.create(form);
       toast.success(`Account created for ${form.name}!`);
@@ -81,6 +87,8 @@ export default function SettingsPage() {
       loadUsers();
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Failed to create user account');
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -174,14 +182,14 @@ export default function SettingsPage() {
               Share these details with <strong>{createdCredentials.name}</strong> so they can log into the website:
             </p>
             <div className="mt-2 bg-white/90 p-3 rounded-lg border border-emerald-300 font-mono text-xs text-gray-800 space-y-1 inline-block">
-              <p><strong>Website Login URL:</strong> http://localhost:5173/login</p>
+              <p><strong>Website Login URL:</strong> {loginUrl}</p>
               <p><strong>Email / Username:</strong> {createdCredentials.email}</p>
               <p><strong>Temporary Password:</strong> {createdCredentials.pass}</p>
             </div>
           </div>
           <div className="flex items-center gap-2">
             <button
-              onClick={() => copyToClipboard(`Photo Fashion Studio (PFS) CRM Login:\nURL: http://localhost:5173/login\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.pass}`)}
+              onClick={() => copyToClipboard(`Photo Fashion Studio (PFS) CRM Login:\nURL: ${loginUrl}\nEmail: ${createdCredentials.email}\nPassword: ${createdCredentials.pass}`)}
               className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center gap-1.5 shadow-sm"
             >
               <Copy className="w-3.5 h-3.5" /> Copy Details
@@ -196,6 +204,7 @@ export default function SettingsPage() {
         </div>
       )}
 
+      {canManageUsers && <>
       {/* Employee Login Accounts Section */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
         <div className="p-4 border-b border-gray-100 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -273,7 +282,7 @@ export default function SettingsPage() {
                       <td className="py-3 px-4">
                         <button
                           onClick={() => !isCurrent && handleToggle(u.id)}
-                          disabled={isCurrent}
+                          disabled={isCurrent || (u.role === 'OWNER' && currentUser?.role !== 'OWNER')}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-all ${
                             u.isActive
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
@@ -290,7 +299,7 @@ export default function SettingsPage() {
                         </button>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        {!isCurrent && (
+                        {!isCurrent && currentUser?.role === 'OWNER' && (
                           <button
                             onClick={() => handleDelete(u.id, u.name)}
                             className="p-1 text-gray-400 hover:text-red-600 transition-colors"
@@ -317,12 +326,14 @@ export default function SettingsPage() {
         </div>
         <ol className="list-decimal list-inside space-y-1 text-amber-800/90 pl-1 leading-relaxed">
           <li>Click <strong>"Add Employee Login"</strong> above and fill in their name, email, role, and a secure password.</li>
-          <li>The employee can then go directly to <strong>http://localhost:5173/login</strong> in their web browser.</li>
+          <li>The employee can then go directly to <strong>{loginUrl}</strong> in their web browser.</li>
           <li>They enter the email and password you created to sign in and immediately access the CRM.</li>
           <li>You can deactivate or remove any account at any time from this table.</li>
         </ol>
       </div>
 
+      </>}
+      {!canManageUsers && <p className="text-sm text-gray-500">An owner or manager can manage employee login accounts.</p>}
       {/* Modal: Create Employee Account */}
       <Modal isOpen={showModal} onClose={() => setShowModal(false)} title="Create Employee Login Account" size="md">
         <form onSubmit={handleCreateUser} className="space-y-4">
@@ -363,13 +374,15 @@ export default function SettingsPage() {
 
           <div>
             <label className="block text-xs font-semibold text-gray-700 mb-1">
-              Password (Minimum 6 characters) *
+              Password (Minimum 8 characters) *
             </label>
             <div className="relative">
               <Lock className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 required
                 type="password"
+                minLength={8}
+                autoComplete="new-password"
                 placeholder="Set an initial password"
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
@@ -428,6 +441,7 @@ export default function SettingsPage() {
             </button>
             <button
               type="submit"
+              disabled={creating}
               className="px-4 py-2 text-xs bg-[#C59B27] hover:bg-[#B3891F] text-white rounded-lg font-semibold shadow-sm"
             >
               Create Account

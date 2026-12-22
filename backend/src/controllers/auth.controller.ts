@@ -110,6 +110,10 @@ export const toggleUserStatus = asyncHandler(async (req: AuthRequest, res: Respo
   const user = await prisma.user.findUnique({ where: { id } });
   if (!user) throw ApiError.notFound('User not found');
 
+  if (user.role === UserRole.OWNER && req.user?.role !== 'OWNER') {
+    throw ApiError.forbidden('Only an Owner can change Owner login access');
+  }
+
   // Prevent deactivating own account
   if (req.user?.id === id) {
     throw ApiError.badRequest('You cannot deactivate your own account');

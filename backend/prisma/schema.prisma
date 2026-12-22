@@ -312,6 +312,7 @@ model Project {
   status        ProjectStatus  @default(PLANNING)
   customerId     String
   budget         Decimal        @default(0) @db.Decimal(12, 2)   // = contractAmount (client-facing)
+  applyGst       Boolean        @default(false)
   baseBudget     Decimal        @default(0) @db.Decimal(12, 2)   // internal production budget
   startDate      DateTime?      @db.Date
   endDate        DateTime?      @db.Date
@@ -367,6 +368,9 @@ model Event {
   eventType           EventType
   startDate           DateTime    @db.Date
   endDate             DateTime?   @db.Date
+  startTime           String?     @db.VarChar(5)
+  endTime             String?     @db.VarChar(5)
+  requirements        Json        @default("[]")
   venue               String?     @db.VarChar(250)
   city                String?     @db.VarChar(100)
   guestCount          Int?
@@ -581,7 +585,7 @@ model EventAssignment {
   id         String           @id @default(uuid())
   eventId    String
   employeeId String
-  role       String?          @db.VarChar(100)
+  role       String?          @db.VarChar(1000)
   callTime   DateTime?        @db.Time()
   status     AssignmentStatus @default(ASSIGNED)
   notes      String?          @db.Text

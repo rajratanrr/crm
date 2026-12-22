@@ -19,6 +19,19 @@ const cleanPhone = (phone) => {
   return digits.padEnd(10, '0');
 };
 
+const weddingDetails = (project) => ({
+  clientPhone: String(project.clientPhone || '').replace(/\D/g, '').slice(-10),
+  clientName: [project.brideName, project.groomName].filter(Boolean).join(' & ') || undefined,
+  schedules: (project.events || []).map(event => ({
+    id: event.id, name: event.name, date: event.date,
+    startTime: event.startTime || null, endTime: event.endTime || null,
+    venue: event.venue || '', requirements: event.requirements || [],
+  })),
+  deliverables: (project.deliverables || []).map(item => ({ id: item.id, name: item.name, dueDate: item.dueDate || null })),
+  removedEventIds: project.removedEventIds || [],
+  removedDeliverableIds: project.removedDeliverableIds || [],
+});
+
 const mapDbCustomerToClient = (c) => {
   let bride = c.fullName || 'Client';
   let groom = '';
@@ -42,9 +55,9 @@ const mapDbCustomerToClient = (c) => {
 
 const mapDbProjectToProject = (p, existing) => {
   const paymentsList = p.payments || [];
-  const amountPaid = paymentsList.reduce((sum, pay) => sum + Number(pay.amount || 0), 0) || Number(p.totalPaid || 0);
+  const amountPaid = p.totalPaid != null ? Number(p.totalPaid) : paymentsList.reduce((sum, pay) => pay.paymentStatus === 'PENDING' ? sum : sum + (pay.paymentType === 'REFUND' ? -1 : 1) * Number(pay.amount || 0), 0);
 
-  const deliverables = (p.deliverables && p.deliverables.length > 0)
+  const deliverables = Array.isArray(p.deliverables)
     ? p.deliverables.map((d) => {
         const rawNotes = d.notes || d.type || 'Deliverable';
         const match = typeof rawNotes === 'string' ? rawNotes.match(/\[Assigned:\s*([^|\]]+)(?:\s*\|\s*Role:\s*([^\]]+))?\]/i) : null;
@@ -65,13 +78,14 @@ const mapDbProjectToProject = (p, existing) => {
       })
     : (existing?.deliverables || []);
 
-  const events = (p.events && p.events.length > 0)
+  const events = Array.isArray(p.events)
     ? p.events.map((e) => ({
         id: e.id,
         name: e.eventName || e.name || 'Event',
         date: e.startDate ? String(e.startDate).slice(0, 10) : '',
-        startTime: e.startDate ? String(e.startDate).slice(11, 16) : '10:00',
-        endTime: e.endDate ? String(e.endDate).slice(11, 16) : '18:00',
+        startTime: e.startTime || '',
+        endTime: e.endTime || '',
+        requirements: Array.isArray(e.requirements) ? e.requirements : [],
         venue: e.venue || '',
         team: (e.assignments || []).map((a) => a.employee?.name || a.employeeId),
         assignments: (e.assignments || []).map((a) => ({
@@ -88,6 +102,10 @@ const mapDbProjectToProject = (p, existing) => {
     id: p.id,
     name: p.name,
     clientId: p.customerId,
+    clientPhone: p.customer?.phone || '',
+    clientEmail: p.customer?.email || '',
+    brideName: mapDbCustomerToClient(p.customer || {}).brideName,
+    groomName: mapDbCustomerToClient(p.customer || {}).groomName,
     totalBudget: Number(p.budget || p.contractAmount || 0),
     amountPaid,
     status: p.status || 'PLANNING',
@@ -153,15 +171,15 @@ export const useStore = create((set, get) => ({
   // ==========================================
   fetchFromDb: async () => {
     // Prevent concurrent fetches
-    if (get().isSyncing) return;
+    if (get().isSyncing || !localStorage.getItem('token')) return;
     try {
       set({ isSyncing: true });
       const [customersRes, projectsRes, leadsRes, paymentsRes, teamRes] = await Promise.all([
-        customerApi.getAll({ clientType: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
-        projectApi.getAll({ type: 'WEDDING', projectType: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
-        leadApi.getAll({ clientType: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
-        paymentApi.getAll({ domain: 'WEDDING', limit: 250 }).catch(() => ({ data: { data: [] } })),
-        employeeApi.getAll({ limit: 100 }).catch(() => ({ data: { data: [] } })),
+        customerApi.getAll({ clientType: 'WEDDING', limit: 250 }),
+        projectApi.getAll({ type: 'WEDDING', projectType: 'WEDDING', limit: 250 }),
+        leadApi.getAll({ clientType: 'WEDDING', limit: 250 }),
+        paymentApi.getAll({ domain: 'WEDDING', limit: 250 }),
+        employeeApi.getAll({ limit: 100 }),
       ]);
 
       // Strictly isolate WEDDING domain only — never mix with Fashion
@@ -296,270 +314,47 @@ export const useStore = create((set, get) => ({
   // PROJECTS (POSTGRESQL CONNECTED)
   // ==========================================
   addProject: async (p) => {
-    const tempId = uid();
-    const optimisticProject = { ...p, id: tempId };
-    set((s) => ({ projects: [optimisticProject, ...s.projects] }));
-
-    try {
-      // Resolve customer ID
-      let customerId = p.clientId;
-      if (!customerId || customerId.startsWith('c')) {
-        let matchedClient = p.clientId ? get().clients.find((c) => c.id === p.clientId) : null;
-        if (!matchedClient && p.clientPhone) {
-          const digits = cleanPhone(p.clientPhone);
-          matchedClient = get().clients.find((c) => cleanPhone(c.phone) === digits);
-        }
-        if (matchedClient?.rawCustomer?.id) {
-          customerId = matchedClient.rawCustomer.id;
-        } else if (matchedClient?.id && !matchedClient.id.startsWith('c')) {
-          customerId = matchedClient.id;
-        } else if (matchedClient) {
-          const newCust = await customerApi.create({
-            fullName: `${matchedClient.brideName || ''} & ${matchedClient.groomName || ''}`.trim() || p.name || 'Wedding Client',
-            phone: cleanPhone(matchedClient.phone || p.clientPhone),
-            clientType: 'WEDDING',
-            address: p.venue || matchedClient.venue || undefined,
-            shootDate: p.weddingDate || matchedClient.weddingDate || undefined,
-          });
-          customerId = newCust.data?.data?.id;
-          if (newCust.data?.data) {
-            const addedClient = mapDbCustomerToClient(newCust.data.data);
-            set((s) => ({ clients: [addedClient, ...s.clients] }));
-          }
-        } else {
-          // If no client exists at all, auto-create one from project details
-          const coupleName = [p.brideName, p.groomName].filter(Boolean).join(' & ');
-          const newCust = await customerApi.create({
-            fullName: coupleName || p.name || 'Wedding Client',
-            phone: cleanPhone(p.clientPhone),
-            clientType: 'WEDDING',
-            address: p.venue || undefined,
-            shootDate: p.weddingDate || undefined,
-          });
-          customerId = newCust.data?.data?.id;
-          if (newCust.data?.data) {
-            const addedClient = mapDbCustomerToClient(newCust.data.data);
-            set((s) => ({ clients: [addedClient, ...s.clients] }));
-          }
-        }
-      }
-
+    let customerId = p.clientId;
+    if (!customerId) {
+      const phone = String(p.clientPhone || '').replace(/\D/g, '').slice(-10);
+      if (phone.length !== 10) throw new Error('Please enter a valid 10-digit client phone.');
+      const existing = get().clients.find(c => c.phone.replace(/\D/g, '').slice(-10) === phone);
+      customerId = existing?.id;
       if (!customerId) {
-        console.error('Cannot create project: no valid customer ID resolved');
-        set((s) => ({ projects: s.projects.filter((x) => x.id !== tempId) }));
-        return null;
+        const response = await customerApi.create({
+          fullName: [p.brideName, p.groomName].filter(Boolean).join(' & ') || p.name,
+          phone,
+          clientType: 'WEDDING',
+        });
+        customerId = response.data.data.id;
+        const client = mapDbCustomerToClient(response.data.data);
+        set(s => ({ clients: [client, ...s.clients] }));
       }
-
-      // Map status: 'BOOKING' is not a valid Prisma enum, use 'PLANNING' or 'CONFIRMED'
-      let resolvedStatus = p.status || 'PLANNING';
-      const validStatuses = ['PLANNING', 'CONFIRMED', 'IN_PROGRESS', 'EDITING', 'COMPLETED', 'CANCELLED'];
-      if (!validStatuses.includes(resolvedStatus)) {
-        // Map frontend-only statuses to valid backend statuses
-        const statusMap = {
-          'BOOKING': 'CONFIRMED',
-          'LEAD': 'PLANNING',
-          'CONSULTATION': 'PLANNING',
-          'PROPOSAL': 'PLANNING',
-          'SHOOTING': 'IN_PROGRESS',
-          'DELIVERY': 'IN_PROGRESS',
-        };
-        resolvedStatus = statusMap[resolvedStatus] || 'PLANNING';
-      }
-
-      const payload = {
-        name: p.name,
-        customerId,
-        budget: Number(p.totalBudget) || 0,
-        advanceAmount: Number(p.amountPaid) || 0,
-        projectType: 'WEDDING',
-        status: resolvedStatus,
-        weddingDate: p.weddingDate || undefined,
-        venue: p.venue || undefined,
-      };
-
-      const res = await projectApi.create(payload);
-      const savedProject = res.data?.data;
-      if (savedProject?.id) {
-        const realProject = mapDbProjectToProject(savedProject, p);
-        set((s) => ({
-          projects: s.projects.map((item) => (item.id === tempId ? realProject : item)),
-        }));
-
-        // Create deliverables in the database for the new project
-        if (p.deliverables && p.deliverables.length > 0) {
-          for (const d of p.deliverables) {
-            if (!d.name?.trim()) continue;
-            try {
-              await deliverableApi.create({
-                projectId: savedProject.id,
-                domain: 'WEDDING',
-                type: 'EDITED_PHOTOS',
-                notes: d.name.trim(),
-                status: 'PENDING',
-                dueDate: d.dueDate || undefined,
-              });
-            } catch (delErr) {
-              console.error('Failed to create deliverable:', delErr?.response?.data || delErr);
-            }
-          }
-        }
-
-        // Create events in the database for the new project and persist crew assignments
-        if (p.events && p.events.length > 0) {
-          for (const e of p.events) {
-            if (!e.name?.trim() || !e.date) continue;
-            try {
-              const evtRes = await eventApi.create({
-                eventName: e.name.trim(),
-                eventType: 'WEDDING',
-                customerId: customerId,
-                projectId: savedProject.id,
-                startDate: e.date,
-                venue: e.venue || undefined,
-              });
-              const eventId = evtRes.data?.data?.id;
-              if (eventId && Array.isArray(e.team) && e.team.length > 0) {
-                for (const memberName of e.team) {
-                  const emp = get().team.find((t) => t.name === memberName);
-                  if (emp) {
-                    await eventApi.addAssignment(eventId, {
-                      employeeId: emp.id,
-                      role: emp.type || emp.role || 'PHOTOGRAPHER',
-                    }).catch((err) => console.warn('Failed to add assignment:', err));
-                  }
-                }
-              }
-            } catch (evtErr) {
-              console.error('Failed to create event:', evtErr?.response?.data || evtErr);
-            }
-          }
-        }
-
-        // Refresh to get full data from DB
-        setTimeout(() => get().fetchFromDb(), 500);
-        return realProject;
-      }
-    } catch (err) {
-      console.error('Failed to create project in PostgreSQL database:', err?.response?.data || err);
-      // Remove optimistic entry on failure
-      set((s) => ({ projects: s.projects.filter((x) => x.id !== tempId) }));
     }
-    return null;
+    const response = await projectApi.create({
+      name: p.name, customerId, projectType: 'WEDDING', status: p.status || 'CONFIRMED',
+      budget: Number(p.totalBudget) || 0, advanceAmount: Number(p.amountPaid) || 0,
+      weddingDate: p.weddingDate || p.events?.[0]?.date || null,
+      venue: p.venue || p.events?.[0]?.venue || null,
+      weddingDetails: weddingDetails(p),
+    });
+    const saved = mapDbProjectToProject(response.data.data);
+    set(s => ({ projects: [saved, ...s.projects] }));
+    await get().fetchFromDb();
+    return saved;
   },
 
   updateProject: async (id, patch) => {
-    // 1. Capture snapshot of project and its events before modifying state
-    const existingProject = get().projects.find((p) => p.id === id);
-    const existingEvents = existingProject?.events || [];
-
-    // 2. Optimistically update local Zustand store
-    set((s) => ({
-      projects: s.projects.map((p) => (p.id === id ? { ...p, ...patch } : p)),
-    }));
-
-    try {
-      const payload = {
-        ...(patch.name && { name: patch.name }),
-        ...(patch.totalBudget !== undefined && { budget: Number(patch.totalBudget) }),
-        ...(patch.status && { status: patch.status }),
-        ...(patch.weddingDate && { weddingDate: patch.weddingDate }),
-        ...(patch.venue && { venue: patch.venue }),
-      };
-
-      // Only send to backend if there are actual project fields to update
-      const hasProjectFields = Object.keys(payload).length > 0;
-      if (hasProjectFields) {
-        // Map status to valid Prisma enum before sending
-        if (payload.status) {
-          const validStatuses = ['PLANNING', 'CONFIRMED', 'IN_PROGRESS', 'EDITING', 'COMPLETED', 'CANCELLED'];
-          if (!validStatuses.includes(payload.status)) {
-            const statusMap = {
-              'BOOKING': 'CONFIRMED',
-              'LEAD': 'PLANNING',
-              'CONSULTATION': 'PLANNING',
-              'PROPOSAL': 'PLANNING',
-              'SHOOTING': 'IN_PROGRESS',
-              'DELIVERY': 'IN_PROGRESS',
-            };
-            payload.status = statusMap[payload.status] || 'PLANNING';
-          }
-        }
-        await projectApi.update(id, payload).catch((err) => console.warn('Project update warning:', err));
-      }
-
-      // Sync shoot events and crew assignments if provided
-      if (patch.events && patch.events.length > 0) {
-        for (const e of patch.events) {
-          if (!e.name?.trim() || !e.date) continue;
-          try {
-            let eventId = e.id;
-            const matchedExisting = existingEvents.find(
-              (ex) => ex.id === e.id || (ex.name?.toLowerCase() === e.name?.trim()?.toLowerCase() && ex.date === e.date)
-            );
-
-            if (matchedExisting?.id && !String(matchedExisting.id).startsWith('temp-')) {
-              eventId = matchedExisting.id;
-              await eventApi.update(eventId, {
-                eventName: e.name.trim(),
-                startDate: e.date,
-                venue: e.venue || undefined,
-              }).catch(() => {});
-            } else {
-              const customerId = existingProject?.clientId || patch.clientId || existingProject?.rawProject?.customerId;
-              if (customerId) {
-                const newEvtRes = await eventApi.create({
-                  eventName: e.name.trim(),
-                  eventType: 'WEDDING',
-                  customerId,
-                  projectId: id,
-                  startDate: e.date,
-                  venue: e.venue || undefined,
-                }).catch(() => null);
-                if (newEvtRes?.data?.data?.id) {
-                  eventId = newEvtRes.data.data.id;
-                }
-              }
-            }
-
-            // Sync team assignments for this event
-            if (eventId && Array.isArray(e.team)) {
-              const previouslyAssignedNames = (matchedExisting?.assignments || []).map((a) => a.employeeName);
-
-              // 1. Add newly selected members
-              for (const memberName of e.team) {
-                if (!previouslyAssignedNames.includes(memberName)) {
-                  const emp = get().team.find((t) => t.name === memberName);
-                  if (emp) {
-                    await eventApi.addAssignment(eventId, {
-                      employeeId: emp.id,
-                      role: emp.type || emp.role || 'PHOTOGRAPHER',
-                    }).catch(() => {});
-                  }
-                }
-              }
-
-              // 2. Remove unselected members
-              if (matchedExisting?.assignments) {
-                for (const asg of matchedExisting.assignments) {
-                  if (!e.team.includes(asg.employeeName)) {
-                    await eventApi.removeAssignment(eventId, asg.id).catch(() => {});
-                  }
-                }
-              }
-            }
-          } catch (evtErr) {
-            console.error('Failed to sync event & crew assignments:', evtErr);
-          }
-        }
-      }
-
-      // Re-fetch to ensure consistency across all employees
-      await get().fetchFromDb();
-      return true;
-    } catch (err) {
-      console.error('Failed to update project in PostgreSQL database:', err?.response?.data || err);
-      return false;
-    }
+    const response = await projectApi.update(id, {
+      name: patch.name, budget: Number(patch.totalBudget), status: patch.status,
+      weddingDate: patch.weddingDate || patch.events?.[0]?.date || null,
+      venue: patch.venue || patch.events?.[0]?.venue || null,
+      weddingDetails: weddingDetails(patch),
+    });
+    const saved = mapDbProjectToProject(response.data.data);
+    set(s => ({ projects: s.projects.map(p => p.id === id ? saved : p) }));
+    await get().fetchFromDb();
+    return saved;
   },
 
   deleteProject: async (id) => {

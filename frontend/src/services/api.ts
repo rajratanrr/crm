@@ -1,5 +1,17 @@
 import api from '../lib/api';
 
+// Pickers and shared stores need every record. Explicitly paginated tables keep their page.
+async function getAllPages(path: string, params?: any) {
+  if (params?.page !== undefined) return api.get(path, { params });
+  const first = await api.get(path, { params: { ...params, page: 1, limit: params?.limit || 100 } });
+  const pages = Number(first.data.pagination?.pages) || 1;
+  for (let page = 2; page <= pages; page++) {
+    const next = await api.get(path, { params: { ...params, page, limit: first.data.pagination.limit } });
+    first.data.data.push(...next.data.data);
+  }
+  return first;
+}
+
 // Dashboard
 export const dashboardApi = {
   getStats: () => api.get('/dashboard/stats'),
@@ -35,7 +47,7 @@ export const projectApi = {
 
 // Customers / Clients
 export const customerApi = {
-  getAll: (params?: any) => api.get('/customers', { params }),
+  getAll: (params?: any) => getAllPages('/customers', params),
   getOne: (id: string) => api.get(`/customers/${id}`),
   create: (data: any) => api.post('/customers', data),
   update: (id: string, data: any) => api.put(`/customers/${id}`, data),
@@ -57,7 +69,7 @@ export const leadApi = {
 
 // Events
 export const eventApi = {
-  getAll: (params?: any) => api.get('/events', { params }),
+  getAll: (params?: any) => getAllPages('/events', params),
   getOne: (id: string) => api.get(`/events/${id}`),
   create: (data: any) => api.post('/events', data),
   update: (id: string, data: any) => api.put(`/events/${id}`, data),
@@ -65,6 +77,7 @@ export const eventApi = {
   getUpcoming: () => api.get('/events/upcoming'),
   getCalendar: (params?: any) => api.get('/events/calendar', { params }),
   addAssignment: (eventId: string, data: any) => api.post(`/events/${eventId}/assignments`, data),
+  saveAssignments: (eventId: string, assignments: any[]) => api.put(`/events/${eventId}/assignments`, { assignments }),
   removeAssignment: (eventId: string, assignmentId: string) => api.delete(`/events/${eventId}/assignments/${assignmentId}`),
 };
 
@@ -82,7 +95,7 @@ export const packageApi = {
 
 // Contracts
 export const contractApi = {
-  getAll: (params?: any) => api.get('/contracts', { params }),
+  getAll: (params?: any) => getAllPages('/contracts', params),
   getOne: (id: string) => api.get(`/contracts/${id}`),
   create: (data: any) => api.post('/contracts', data),
   update: (id: string, data: any) => api.put(`/contracts/${id}`, data),
@@ -117,7 +130,7 @@ export const invoiceApi = {
 
 // Employees
 export const employeeApi = {
-  getAll: (params?: any) => api.get('/employees', { params }),
+  getAll: (params?: any) => getAllPages('/employees', params),
   getOne: (id: string) => api.get(`/employees/${id}`),
   create: (data: any) => api.post('/employees', data),
   update: (id: string, data: any) => api.put(`/employees/${id}`, data),
@@ -137,7 +150,7 @@ export const taskApi = {
 
 // Deliverables
 export const deliverableApi = {
-  getAll: (params?: any) => api.get('/deliverables', { params }),
+  getAll: (params?: any) => getAllPages('/deliverables', params),
   getOne: (id: string) => api.get(`/deliverables/${id}`),
   create: (data: any) => api.post('/deliverables', data),
   update: (id: string, data: any) => api.put(`/deliverables/${id}`, data),

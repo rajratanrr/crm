@@ -4,6 +4,7 @@ import { projectApi, customerApi, paymentApi, formatCurrency, formatDate } from 
 import StatusBadge from '../../components/ui/StatusBadge';
 import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
+import { useAutoSync } from '../../hooks/useAutoSync';
 
 export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDING' | 'FASHION' }) {
   const [projects, setProjects] = useState<any[]>([]);
@@ -97,7 +98,6 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
   const [garmentsInfo, setGarmentsInfo] = useState('');
 
   const loadData = async () => {
-    setLoading(true);
     try {
       const [pRes, cRes] = await Promise.all([
         projectApi.getAll({
@@ -117,8 +117,11 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
   };
 
   useEffect(() => {
+    setLoading(true);
     loadData();
   }, [typeFilter, statusFilter, search]);
+
+  useAutoSync(loadData);
 
   const openCreateModal = () => {
     setEditingProject(null);
@@ -245,13 +248,13 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
               : 'Unified view across Wedding Shoot and Studio Fashion operations'}
           </p>
         </div>
-        <button
+        {defaultType && <button
           onClick={openCreateModal}
           className="flex items-center gap-2 px-4 py-2.5 bg-[#C59B27] hover:bg-[#b58c1e] text-white text-sm font-semibold rounded-xl shadow-sm transition-all"
         >
           <Plus className="w-4 h-4" />
-          {defaultType === 'WEDDING' ? 'New Wedding Project' : defaultType === 'FASHION' ? 'New Fashion Project' : 'New Project'}
-        </button>
+          {defaultType === 'WEDDING' ? 'New Wedding Project' : 'New Fashion Project'}
+        </button>}
       </div>
 
       {/* Financial Overview Cards */}
@@ -434,7 +437,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
             <Camera className="w-10 h-10 mx-auto mb-2 opacity-30 text-[#C59B27]" />
             <p className="text-base font-semibold text-gray-700">No projects found</p>
             <p className="text-xs text-gray-400 mt-1 max-w-sm mx-auto">
-              {search ? 'No projects match your search query.' : 'Click "New Project" to register your first project.'}
+              {search ? 'No projects match your search query.' : 'Create a project from Wedding Projects or Fashion Shoots.'}
             </p>
             <button
               onClick={openCreateModal}

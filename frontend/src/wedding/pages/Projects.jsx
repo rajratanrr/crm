@@ -76,6 +76,19 @@ export default function Projects({ onCreate, onEdit }) {
                       <MapPin size={13} className="text-gray-400 shrink-0"/> <span>{p.venue}</span>
                     </div>
                   )}
+                  {(p.clientPhone || client?.phone) && <p>Contact: <a className="text-blue-600 hover:underline" href={`tel:${p.clientPhone || client.phone}`}>{p.clientPhone || client.phone}</a></p>}
+                  {(p.clientEmail || client?.email) && <p className="break-all">{p.clientEmail || client.email}</p>}
+                  {(p.events || []).length > 0 && <details className="pt-2">
+                    <summary className="cursor-pointer font-semibold text-brand-700">Shoot schedules & crew</summary>
+                    <div className="space-y-3 mt-2">
+                      {p.events.map(event => <div key={event.id} className="rounded-lg border border-gray-100 p-2">
+                        <p className="font-semibold">{event.name} · {event.date}</p>
+                        <p>{[event.startTime, event.endTime].filter(Boolean).join(' – ')} {event.venue}</p>
+                        <p>Requirements: {(event.requirements || []).map(req => `${req.role} ×${req.count}`).join(', ') || 'Not specified'}</p>
+                        <p>Crew: {(event.assignments || []).map(assignment => `${assignment.employeeName} (${assignment.role?.replace(/_/g, ' ') || 'Crew'})`).join(', ') || 'Not assigned yet'}</p>
+                      </div>)}
+                    </div>
+                  </details>}
                   <div className="flex items-center gap-2 text-gray-500">
                     <Package size={13} className="text-gray-400 shrink-0"/>
                     <span>{(p.deliverables || []).length} deliverables · {(p.events || []).length} events</span>

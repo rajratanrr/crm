@@ -4,6 +4,8 @@ import { bookingApi, projectApi, customerApi, formatCurrency, formatDate } from 
 import { useAutoSync } from '../../hooks/useAutoSync';
 import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
+import { Link } from 'react-router-dom';
+import { buildCalendarItems } from '../../lib/calendar';
 
 const BAYS = ['2nd Floor', 'Meraki'];
 const BAY_COLORS: Record<string, string> = {
@@ -25,6 +27,7 @@ const MONTHS = ['January','February','March','April','May','June','July','August
 const DAYS = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 
 export default function FashionBookingsPage() {
+  const [view, setView] = useState<'ALL' | 'RENTAL' | 'SHOOT'>('ALL');
   const [bookings, setBookings] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
@@ -62,7 +65,7 @@ export default function FashionBookingsPage() {
       setProjects(pRes.data.data);
       setCustomers(cRes.data.data);
     } catch {
-      // silent
+      toast.error('Failed to load studio schedule');
     } finally {
       setLoading(false);
     }
@@ -72,13 +75,16 @@ export default function FashionBookingsPage() {
   useAutoSync(load, 10000);
 
   const bookingsByDate: Record<string, any[]> = {};
-  bookings.forEach((b) => {
-    const key = b.date ? b.date.split('T')[0] : '';
-    if (key) {
-      if (!bookingsByDate[key]) bookingsByDate[key] = [];
-      bookingsByDate[key].push(b);
-    }
-  });
+  buildCalendarItems([], bookings, projects)
+    .filter(item => view === 'ALL' || item.kind === view)
+    .forEach(item => {
+      const entry = item.kind === 'RENTAL'
+        ? { ...item.raw, kind: item.kind }
+        : { id: item.raw.id, kind: item.kind, studioBay: 'Shoot', purpose: item.title,
+            project: item.raw, customer: item.raw.customer, status: item.status,
+            startTime: '', endTime: '', location: item.location };
+      (bookingsByDate[item.dateKey] ||= []).push(entry);
+    });
 
   const selectedDateStr = selectedDay
     ? `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(selectedDay).padStart(2, '0')}`
@@ -164,8 +170,8 @@ export default function FashionBookingsPage() {
     <div className="space-y-5 max-w-7xl mx-auto pb-10">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Studio Calendar (For Rent)</h1>
-          <p className="text-sm text-gray-500 mt-0.5">Manage studio rentals — 2nd Floor & Meraki</p>
+          <h1 className="text-2xl font-bold text-gray-900 tracking-tight">Studio & Shoot Calendar</h1>
+          <p className="text-sm text-gray-500 mt-0.5">Fashion shoots and studio rentals — 2nd Floor & Meraki</p>
         </div>
         <button
           onClick={() => openCreateModal(selectedDateStr || undefined)}
@@ -175,6 +181,12 @@ export default function FashionBookingsPage() {
         </button>
       </div>
 
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Calendar view">
+        {(['ALL', 'SHOOT', 'RENTAL'] as const).map(value => <button key={value} onClick={() => setView(value)} aria-pressed={view === value}
+          className={`px-3 py-2 rounded-lg text-xs font-semibold ${view === value ? 'bg-[#C59B27] text-white' : 'bg-white border border-gray-200 text-gray-600'}`}>
+          {value === 'ALL' ? 'All schedules' : value === 'SHOOT' ? 'Shoot calendar' : 'Studio rentals'}
+        </button>)}
+      </div>
       <div className="flex items-center gap-4 text-xs">
         {BAYS.map(b => (
           <span key={b} className="flex items-center gap-1.5">
@@ -227,11 +239,11 @@ export default function FashionBookingsPage() {
                     <div className="space-y-0.5">
                       {dayBookings.slice(0, 2).map((b, i) => (
                         <div key={i} className={`text-[10px] font-semibold px-1 py-0.5 rounded truncate border ${BAY_COLORS[b.studioBay] || 'bg-gray-100 text-gray-600 border-gray-200'}`}>
-                          {b.studioBay}
+                          {b.kind === 'SHOOT' ? b.purpose : b.project?.name || b.studioBay}
                         </div>
                       ))}
                       {dayBookings.length > 2 && (
-                        <div className="text-[10px] text-gray-400 font-medium">+{dayBookings.length - 2} more</div>
+                        <button onClick={event => { event.stopPropagation(); setSelectedDay(day); }} className="text-[10px] text-gray-600 font-medium hover:underline">+{dayBookings.length - 2} more — view all</button>
                       )}
                     </div>
                   </div>
@@ -249,7 +261,7 @@ export default function FashionBookingsPage() {
                     {selectedDay} {MONTHS[calMonth]} {calYear}
                   </h3>
                   <span className="text-xs text-gray-400">
-                    {selectedBookings.length === 0 ? '— No bookings' : `— ${selectedBookings.length} booking${selectedBookings.length > 1 ? 's' : ''}`}
+                    {selectedBookings.length === 0 ? '— No schedules' : `— ${selectedBookings.length} schedule${selectedBookings.length > 1 ? 's' : ''}`}
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
@@ -267,7 +279,7 @@ export default function FashionBookingsPage() {
               {selectedBookings.length === 0 ? (
                 <div className="text-center py-10 text-gray-400">
                   <CalendarDays className="w-8 h-8 mx-auto mb-2 opacity-20 text-purple-600" />
-                  <p className="text-sm font-medium text-gray-500">No bookings on this day</p>
+                  <p className="text-sm font-medium text-gray-500">No schedules on this day</p>
                   <button
                     onClick={() => openCreateModal(selectedDateStr || undefined)}
                     className="mt-3 px-4 py-1.5 bg-[#C59B27] hover:bg-[#b58c1e] text-white text-xs font-semibold rounded-lg transition-all"
@@ -276,7 +288,7 @@ export default function FashionBookingsPage() {
               ) : (
                 <div className="divide-y divide-gray-50">
                   {selectedBookings.map((b) => (
-                    <div key={b.id} className="flex items-center justify-between px-5 py-4 hover:bg-gray-50/60 transition-colors">
+                    <div key={`${b.kind}-${b.id}`} className="flex items-center justify-between px-5 py-4 hover:bg-gray-50/60 transition-colors">
                       <div className="flex items-center gap-3">
                         <span className={`text-xs font-bold px-2.5 py-1 rounded-lg border ${BAY_COLORS[b.studioBay] || 'bg-gray-100 text-gray-600 border-gray-200'}`}>
                           {b.studioBay}
@@ -284,7 +296,7 @@ export default function FashionBookingsPage() {
                         <div>
                           <div className="text-sm font-semibold text-gray-900">{b.purpose || '—'}</div>
                           <div className="text-xs text-gray-400 flex items-center gap-1 mt-0.5">
-                            <Clock className="w-3 h-3" /> {b.startTime} – {b.endTime}
+                            <Clock className="w-3 h-3" /> {b.kind === 'SHOOT' ? b.location : `${b.startTime} – ${b.endTime}`}
                             {(b.project?.name || b.customer?.fullName) && (
                               <span className="ml-2 text-gray-500">· {b.project?.name || b.customer?.fullName}</span>
                             )}
@@ -300,14 +312,14 @@ export default function FashionBookingsPage() {
                             'bg-red-50 text-red-700 border border-red-200'}`}>
                           {b.status}
                         </span>
-                        <div className="flex items-center gap-1">
+                        {b.kind === 'SHOOT' ? <Link className="text-xs text-blue-600 hover:underline" to={`/fashion/projects?projectId=${b.id}`}>View shoot</Link> : <div className="flex items-center gap-1">
                           <button onClick={() => openEditModal(b)} className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors">
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button onClick={() => handleDelete(b.id)} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors">
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
-                        </div>
+                        </div>}
                       </div>
                     </div>
                   ))}

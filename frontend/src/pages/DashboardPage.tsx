@@ -11,7 +11,6 @@ import {
   TrendingUp,
   CheckCircle2,
   AlertCircle,
-  Plus,
   Camera,
 } from 'lucide-react';
 import { dashboardApi, formatCurrency, formatDate } from '../services/api';
@@ -89,13 +88,6 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="flex items-center gap-2.5">
-          <button
-            onClick={() => navigate('/projects')}
-            className="flex items-center gap-2 px-4 py-2.5 bg-[#C59B27] hover:bg-[#b58c1e] text-white text-sm font-semibold rounded-xl transition-all shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            New Project
-          </button>
           <button
             onClick={() => navigate('/finance/payments')}
             className="flex items-center gap-2 px-4 py-2.5 bg-stone-800 hover:bg-stone-700 text-stone-200 text-sm font-medium rounded-xl transition-all border border-stone-700"

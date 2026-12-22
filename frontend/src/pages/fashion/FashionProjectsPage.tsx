@@ -12,10 +12,11 @@ import {
 import { useAutoSync } from '../../hooks/useAutoSync';
 import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
+import { useSearchParams } from 'react-router-dom';
 
 
 // ─── Constants ──────────────────────────────────────────────────────────────
-const PROJECT_STATUS = ['PLANNING', 'IN_PROGRESS', 'COMPLETED', 'ON_HOLD', 'CANCELLED'];
+const PROJECT_STATUS = ['PLANNING', 'CONFIRMED', 'IN_PROGRESS', 'EDITING', 'COMPLETED', 'CANCELLED'];
 const STUDIO_LOCATIONS = [
   'Ground Floor Bay',
   'Second Floor Bay',
@@ -56,7 +57,8 @@ const STATUS_COLORS: Record<string, string> = {
   PLANNING: 'bg-blue-50 text-blue-700 border-blue-200',
   IN_PROGRESS: 'bg-purple-50 text-purple-700 border-purple-200',
   COMPLETED: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  ON_HOLD: 'bg-amber-50 text-amber-700 border-amber-200',
+  CONFIRMED: 'bg-amber-50 text-amber-700 border-amber-200',
+  EDITING: 'bg-orange-50 text-orange-700 border-orange-200',
   CANCELLED: 'bg-red-50 text-red-700 border-red-200',
 };
 
@@ -105,6 +107,7 @@ function emptyProject() {
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 export default function FashionProjectsPage() {
+  const [searchParams] = useSearchParams();
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -222,7 +225,19 @@ export default function FashionProjectsPage() {
   useEffect(() => { setLoading(true); loadProjects(); }, [loadProjects]);
 
   // Auto-sync: refresh every 10s + on tab focus for cross-employee real-time updates
-  useAutoSync(loadProjects, 10000);
+  useAutoSync(async () => {
+    await loadProjects();
+    if (selectedProject && !detailLoading) {
+      const id = selectedProject.id;
+      try {
+        const { data } = await projectApi.getOne(id);
+        // Refresh saved details without replacing unsaved inline forms.
+        setSelectedProject((current: any) => current?.id === id ? data.data : current);
+      } catch {
+        // Keep the last loaded details while a background refresh is unavailable.
+      }
+    }
+  }, 10000);
 
   // ─── Project CRUD ────────────────────────────────────────────────────────────
   const openCreateModal = async () => {
@@ -255,10 +270,10 @@ export default function FashionProjectsPage() {
       customerId: p.customerId || '',
       brand: p.brand || foundCust?.companyName || '',
       status: p.status || 'PLANNING',
-      budget: p.budget ? String(p.budget) : '',
+      budget: String(p.contractSubtotal ?? (p.applyGst ? Math.round(Number(p.budget) / 1.18 * 100) / 100 : Number(p.budget) || 0)),
       baseBudget: p.baseBudget ? String(p.baseBudget) : '',
       studioAmount: p.studioAmount ? String(p.studioAmount) : (p.baseBudget ? String(p.baseBudget) : ''),
-      applyGst: false,
+      applyGst: !!p.applyGst,
       advanceAmount: '',
       quantity: p.quantity != null ? String(p.quantity) : '',
       productType: p.productType || '',
@@ -283,7 +298,8 @@ export default function FashionProjectsPage() {
         }))
       );
     } catch {
-      setModalModelAssignments([]);
+      toast.error('Could not load assigned models. Please try opening the project again.');
+      return;
     }
 
     if (customers.length === 0) {
@@ -439,7 +455,8 @@ export default function FashionProjectsPage() {
         ...projectForm,
         name: finalName,
         projectType: 'FASHION',
-        budget: Number(projectForm.budget) || 0,           // contractAmount
+        contractSubtotal: Number(projectForm.budget) || 0,
+        budget: projectForm.applyGst ? budgetWithGst : budgetBaseForGst,
         baseBudget: Number(projectForm.baseBudget) || resolvedStudioAmount || 0,
         studioAmount: resolvedStudioAmount,
         quantity: projectForm.quantity !== '' ? parseInt(String(projectForm.quantity), 10) || 0 : 0,
@@ -705,20 +722,22 @@ export default function FashionProjectsPage() {
     }
   };
 
+  useEffect(() => {
+    const projectId = searchParams.get('projectId');
+    if (projectId) loadDetail(projectId);
+  }, [searchParams]);
+
   // ─── Modal Calculations ───────────────────────────────────────────────────────
   const modalTotalModelCost = modalModelAssignments.reduce((s, a) => s + (Number(a.modelRate) || 0), 0);
 
-  const modalBaseBudget = Number((projectForm as any).baseBudget) || 0;
-  // Model costs are internal (model accounts) — NOT added to client bill
-  const modalTotalBudget = modalBaseBudget;
   const gstRate = 0.18;
   const budgetBaseForGst = Number(projectForm.budget) || 0;
-  const gstAmount = Math.round(budgetBaseForGst * gstRate);
+  const gstAmount = Math.round((budgetBaseForGst * gstRate + Number.EPSILON) * 100) / 100;
   const budgetWithGst = budgetBaseForGst + gstAmount;
 
-  // contractAmount is returned by backend as Math.max(budget, baseBudget+modelCost)
+  // The server returns the client bill including GST; production costs stay internal.
   const effectiveTarget = selectedProject
-    ? (Number(selectedProject.contractAmount) || Number(selectedProject.budget) || ((Number(selectedProject.baseBudget) || Number(selectedProject.studioAmount) || 0) + (Number(selectedProject.totalModelCost) || 0)))
+    ? Number(selectedProject.contractAmount ?? selectedProject.budget ?? 0)
     : 0;
 
   const effectivePending = selectedProject
@@ -775,8 +794,8 @@ export default function FashionProjectsPage() {
             <div className="divide-y divide-gray-50">
               {projects.map((p) => {
                 const paid = Number(p.totalPaid) || 0;
-                // Use contractAmount (backend-computed Math.max) for accurate pending
-                const effectiveBgt = Number(p.contractAmount) || Number(p.budget) || (Number(p.totalBudget) || ((Number(p.baseBudget) || Number(p.studioAmount) || 0) + (Number(p.totalModelCost) || 0)));
+                // Client bill includes GST and excludes internal production costs.
+                const effectiveBgt = Number(p.contractAmount ?? p.budget ?? 0);
                 const pending = Math.max(0, effectiveBgt - paid);
                 const pct = effectiveBgt > 0 ? Math.min(100, Math.round((paid / effectiveBgt) * 100)) : 0;
                 const isSelected = selectedProject?.id === p.id;
@@ -848,10 +867,10 @@ export default function FashionProjectsPage() {
                         )}
                       </div>
                       <div className="flex items-center gap-1 flex-shrink-0">
-                        <button onClick={(e) => { e.stopPropagation(); openEditModal(p); }} className="p-1 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg">
+                        <button aria-label={`Edit ${p.name}`} onClick={(e) => { e.stopPropagation(); openEditModal(p); }} className="p-1 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg">
                           <Edit2 className="w-3.5 h-3.5" />
                         </button>
-                        <button onClick={(e) => { e.stopPropagation(); handleDeleteProject(p.id, p.name); }} className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg">
+                        <button aria-label={`Delete ${p.name}`} onClick={(e) => { e.stopPropagation(); handleDeleteProject(p.id, p.name); }} className="p-1 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg">
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                         <ChevronRight className="w-4 h-4 text-gray-300" />
@@ -1043,7 +1062,7 @@ export default function FashionProjectsPage() {
                   <div className="text-center p-3 rounded-xl" style={{ background: 'var(--color-bg-secondary)' }}>
                     <p className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Contract Amount</p>
                     <p className="text-base font-bold text-gray-900 mt-1">{formatCurrency(effectiveTarget)}</p>
-                    <p className="text-[10px] text-gray-400">{Number(selectedProject.budget) > 0 ? 'Client-facing' : 'Using Total Budget'}</p>
+                    <p className="text-[10px] text-gray-400">{selectedProject.applyGst ? 'Includes 18% GST' : 'Client-facing'}</p>
                   </div>
                   <div className="text-center p-3 rounded-xl bg-emerald-50 border border-emerald-100">
                     <p className="text-[10px] font-bold text-emerald-500 uppercase tracking-wider">Total Received</p>
@@ -1962,11 +1981,10 @@ export default function FashionProjectsPage() {
                 />
               </div>
               {(() => {
-                const effectiveTarget = Number(projectForm.budget) > 0 
-                  ? Number(projectForm.budget) 
-                  : ((Number(projectForm.studioAmount) || Number(projectForm.baseBudget) || 0) + modalTotalModelCost);
+                const effectiveTarget = projectForm.applyGst ? budgetWithGst : budgetBaseForGst;
                 if (effectiveTarget <= 0) return null;
-                const modalPending = Math.max(0, effectiveTarget - Number((projectForm as any).advanceAmount || 0));
+                const alreadyPaid = editingProject ? Number(editingProject.totalPaid) || 0 : 0;
+                const modalPending = Math.max(0, effectiveTarget - alreadyPaid - Number(projectForm.advanceAmount || 0));
                 return (
                   <p className="text-[10px] text-gray-500 mt-1 flex justify-between">
                     <span>Pending Balance (Left Money):</span>

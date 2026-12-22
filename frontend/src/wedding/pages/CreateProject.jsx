@@ -57,23 +57,13 @@ export default function CreateProject({ onDone, project }) {
   })
 
   const [name, setName] = useState(() => project?.name || '')
-  const [clientPhone, setClientPhone] = useState(() => project?.clientPhone || project?.rawCustomer?.phone || '')
+  const [clientPhone, setClientPhone] = useState(() => project?.clientPhone || project?.rawProject?.customer?.phone || clients.find(c => c.id === project?.clientId)?.phone || '')
   const [packageCost, setPackageCost] = useState(() => String(project?.totalBudget || ''))
   const [receivedAmount, setReceivedAmount] = useState(() => String(project?.amountPaid || ''))
   const [deliverables, setDeliverables] = useState(() => project?.deliverables || [emptyDeliverable()])
   const [schedules, setSchedules] = useState(() =>
     (project?.events || []).map((event) => {
-      let reqs = event.requirements || []
-      if ((!reqs || reqs.length === 0) && Array.isArray(event.team) && event.team.length > 0) {
-        reqs = event.team.map((t) => {
-          if (typeof t === 'object' && t.role) return t
-          const match = String(t).match(/^(.*?)(?:\s*x(\d+))?$/)
-          return {
-            role: match ? match[1].trim() : String(t),
-            count: match && match[2] ? parseInt(match[2], 10) : 1,
-          }
-        })
-      }
+      const reqs = Array.isArray(event.requirements) ? event.requirements : []
       return {
         ...event,
         team: event.team || [],
@@ -213,6 +203,15 @@ export default function CreateProject({ onDone, project }) {
       return
     }
 
+    if (cleanInputPhone.slice(-10).length !== 10) {
+      setError('Please enter a valid 10-digit client phone.')
+      return
+    }
+    if (schedules.some(schedule => !schedule.name?.trim() || !schedule.date)) {
+      setError('Each shoot needs a name and date. Complete or remove empty schedules.')
+      return
+    }
+
     setSaving(true)
     try {
       const cid = project?.clientId || matchedClient?.id || ''
@@ -226,6 +225,8 @@ export default function CreateProject({ onDone, project }) {
         amountPaid: Number(receivedAmount) || 0,
         status: project?.status || 'CONFIRMED',
         deliverables: deliverables.filter((d) => d.name?.trim()),
+        removedEventIds: (project?.events || []).filter(event => !schedules.some(schedule => schedule.id === event.id)).map(event => event.id),
+        removedDeliverableIds: (project?.deliverables || []).filter(item => !deliverables.some(deliverable => deliverable.id === item.id)).map(item => item.id),
         events: schedules
           .filter((schedule) => schedule.name?.trim() && schedule.date)
           .map(({ id, name: eventName, ...schedule }) => ({
@@ -236,14 +237,7 @@ export default function CreateProject({ onDone, project }) {
           })),
       }
 
-      // Race with an 8-second safety timeout so saving never hangs indefinitely
-      const savePromise = project ? updateProject(project.id, payload) : addProject(payload)
-      const timeoutPromise = new Promise((resolve) => setTimeout(() => resolve('timeout'), 8000))
-
-      const result = await Promise.race([savePromise, timeoutPromise])
-      if (result === 'timeout') {
-        console.warn('Save completed in background (slow network).')
-      }
+      await (project ? updateProject(project.id, payload) : addProject(payload))
 
       toast.success(project ? 'Project updated successfully!' : 'Project created successfully!')
       onDone()
@@ -417,6 +411,7 @@ export default function CreateProject({ onDone, project }) {
                         </div>
                       )}
                     </button>
+                    <p className="mt-2 text-xs text-gray-600"><strong>Assigned crew:</strong> {(schedule.assignments || []).map(assignment => `${assignment.employeeName} (${assignment.role?.replace(/_/g, ' ') || 'Crew'})`).join(', ') || 'Not assigned yet. Book crew from Team Booking.'}</p>
                   </div>
                 </motion.div>
               )
@@ -485,6 +480,7 @@ export default function CreateProject({ onDone, project }) {
                   step="any"
                   max={packageCost || undefined}
                   value={receivedAmount}
+                  readOnly={!!project}
                   onKeyDown={(e) => {
                     if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
                   }}

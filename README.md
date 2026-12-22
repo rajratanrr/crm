@@ -40,6 +40,12 @@ npm run dev
 - Backend API: http://localhost:5001/api
 - Health Check: http://localhost:5001/api/health
 
+### Upgrading an Existing Installation
+
+Deploy the frontend and backend together. After building the backend, run `npm run db:upgrade` against the existing database before starting it. `npm start` and `npm run dev` also run this repeatable upgrade automatically. Do not reset or seed an existing database to apply these fixes.
+
+See the [22 December issue review](docs/issue-review-2026-12-22.md) for the issue checklist, deployment steps and regression-test instructions.
+
 ### 📧 Login Credentials
 | Email | Password | Role |
 |-------|----------|------|

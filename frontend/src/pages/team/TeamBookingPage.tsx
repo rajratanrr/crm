@@ -24,6 +24,7 @@ import StatusBadge from '../../components/ui/StatusBadge';
 import Modal from '../../components/ui/Modal';
 import EmptyState from '../../components/ui/EmptyState';
 import toast from 'react-hot-toast';
+import { useAutoSync } from '../../hooks/useAutoSync';
 
 export const CREW_BOOKING_ROLES = [
   { value: 'TRADITIONAL_PHOTOGRAPHER', label: 'Traditional Photographer' },
@@ -59,13 +60,12 @@ export default function TeamBookingPage() {
     projectId: '',
     eventId: '',
     employeeIds: [] as string[],
-    roles: ['TRADITIONAL_PHOTOGRAPHER'] as string[],
+    employeeRoles: {} as Record<string, string[]>,
     notes: '',
   });
 
   const loadData = async () => {
     try {
-      setLoading(true);
       const [empRes, evtRes, projRes] = await Promise.all([
         employeeApi.getAll({ domain: 'WEDDING' }),
         eventApi.getAll(),
@@ -100,6 +100,8 @@ export default function TeamBookingPage() {
     loadData();
   }, []);
 
+  useAutoSync(loadData);
+
   // Collect all assignments across events
   const allAssignments: any[] = [];
   events.forEach((evt) => {
@@ -119,29 +121,24 @@ export default function TeamBookingPage() {
       toast.error('Please select an event and at least one crew member');
       return;
     }
-    if (form.roles.length === 0) {
-      toast.error('Please select at least one role');
+    if (form.employeeIds.some(id => !form.employeeRoles[id]?.length)) {
+      toast.error('Select a role for each crew member');
       return;
     }
     setSubmitting(true);
     try {
-      const combinedRole = form.roles.join(', ');
-      await Promise.all(
-        form.employeeIds.map((empId) =>
-          eventApi.addAssignment(form.eventId, {
-            employeeId: empId,
-            role: combinedRole,
-            notes: form.notes,
-          })
-        )
-      );
+      await eventApi.saveAssignments(form.eventId, form.employeeIds.map(employeeId => ({
+        employeeId,
+        role: form.employeeRoles[employeeId].join(', '),
+        notes: form.notes,
+      })));
       toast.success(`${form.employeeIds.length} crew member(s) booked successfully!`);
       setShowModal(false);
       setForm({
         projectId: '',
         eventId: '',
         employeeIds: [],
-        roles: ['TRADITIONAL_PHOTOGRAPHER'],
+        employeeRoles: {},
         notes: '',
       });
       loadData();
@@ -405,7 +402,7 @@ export default function TeamBookingPage() {
                   <span>{emp._count?.assignments || 0} events assigned</span>
                   <button
                     onClick={() => {
-                      setForm((f) => ({ ...f, employeeId: emp.id, role: emp.role }));
+                      setForm((f) => ({ ...f, employeeIds: [emp.id], employeeRoles: { [emp.id]: [emp.role] } }));
                       setShowModal(true);
                     }}
                     className="text-[#9A7318] font-semibold hover:underline"
@@ -480,7 +477,7 @@ export default function TeamBookingPage() {
             </button>
             {crewDropdownOpen && (
               <div className="absolute z-50 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto">
-                {employees.map((emp) => {
+                {employees.filter(emp => emp.isActive).map((emp) => {
                   const checked = form.employeeIds.includes(emp.id);
                   return (
                     <label
@@ -496,7 +493,7 @@ export default function TeamBookingPage() {
                           const newIds = checked
                             ? form.employeeIds.filter((id) => id !== emp.id)
                             : [...form.employeeIds, emp.id];
-                          setForm({ ...form, employeeIds: newIds });
+                          setForm({ ...form, employeeIds: newIds, employeeRoles: { ...form.employeeRoles, [emp.id]: form.employeeRoles[emp.id] || [emp.role || 'OTHER'] } });
                         }}
                         className="accent-[#C59B27]"
                       />
@@ -520,57 +517,28 @@ export default function TeamBookingPage() {
             )}
           </div>
 
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="block text-xs font-semibold text-gray-700">
-                Assignment Roles (Multiple Selection Allowed) *
-              </label>
-              <span className="text-[11px] text-gray-500">{form.roles.length} selected</span>
-            </div>
-            <div className="grid grid-cols-2 gap-2 p-2.5 bg-gray-50 rounded-xl border border-gray-200 max-h-40 overflow-y-auto">
-              {CREW_BOOKING_ROLES.map((r) => {
-                const checked = form.roles.includes(r.value);
-                return (
-                  <label
-                    key={r.value}
-                    className={`flex items-center gap-2 p-2 rounded-lg text-xs cursor-pointer border transition-all ${
-                      checked
-                        ? 'bg-amber-50 border-amber-300 text-amber-900 font-semibold'
-                        : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => {
-                        const newRoles = checked
-                          ? form.roles.filter((rv) => rv !== r.value)
-                          : [...form.roles, r.value];
-                        setForm({
-                          ...form,
-                          roles: newRoles.length === 0 ? [r.value] : newRoles,
-                        });
-                      }}
-                      className="accent-[#C59B27]"
-                    />
-                    <span className="truncate">{r.label}</span>
-                  </label>
-                );
-              })}
-            </div>
-            <div className="flex flex-wrap gap-1 mt-1.5">
-              {form.roles.map((rv) => {
-                const matched = CREW_BOOKING_ROLES.find((c) => c.value === rv);
-                return (
-                  <span
-                    key={rv}
-                    className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200"
-                  >
-                    {matched?.label || rv}
-                  </span>
-                );
-              })}
-            </div>
+          <div className="space-y-3">
+            {form.employeeIds.map(employeeId => {
+              const employee = employees.find(emp => emp.id === employeeId);
+              const options = [...CREW_BOOKING_ROLES];
+              const selectedRoles = form.employeeRoles[employeeId] || [];
+              for (const role of selectedRoles) if (!options.some(option => option.value === role)) options.push({ value: role, label: role.replace(/_/g, ' ') });
+              return (
+                <fieldset key={employeeId} className="border border-gray-200 rounded-lg p-3">
+                  <legend className="text-xs font-semibold text-gray-700 px-1">Roles for {employee?.name} *</legend>
+                  <div className="grid grid-cols-2 gap-2 max-h-40 overflow-y-auto">
+                    {options.map(option => <label key={option.value} className="flex items-center gap-2 text-xs text-gray-700">
+                      <input type="checkbox" checked={selectedRoles.includes(option.value)} onChange={event => {
+                        const roles = event.target.checked ? [...selectedRoles, option.value] : selectedRoles.filter(role => role !== option.value);
+                        setForm({ ...form, employeeRoles: { ...form.employeeRoles, [employeeId]: roles } });
+                      }} />
+                      {option.label}
+                    </label>)}
+                  </div>
+                  <p className="mt-2 text-xs text-gray-500">{selectedRoles.length} roles selected</p>
+                </fieldset>
+              );
+            })}
           </div>
 
           <div>

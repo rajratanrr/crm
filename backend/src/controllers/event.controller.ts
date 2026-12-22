@@ -26,6 +26,7 @@ export const getEvents = asyncHandler(async (req: Request, res: Response) => {
       orderBy: { startDate: 'desc' },
       include: {
         customer: { select: { id: true, fullName: true, phone: true } },
+        project: { select: { id: true, name: true, projectType: true } },
         assignments: { include: { employee: { select: { id: true, name: true, role: true } } } },
         contracts: { select: { id: true, contractNumber: true, status: true, finalAmount: true } },
         _count: { select: { subEvents: true, tasks: true, deliverables: true } },
@@ -70,7 +71,11 @@ export const getCalendarEvents = asyncHandler(async (req: Request, res: Response
 
   const events = await prisma.event.findMany({
     where,
-    include: { customer: { select: { fullName: true } } },
+    include: {
+      customer: { select: { id: true, fullName: true, phone: true, email: true } },
+      project: { select: { id: true, name: true, projectType: true } },
+      assignments: { include: { employee: { select: { id: true, name: true, phone: true, role: true } } } },
+    },
     orderBy: { startDate: 'asc' },
   });
   res.json({ success: true, data: events });
@@ -137,6 +142,26 @@ export const createAssignment = asyncHandler(async (req: Request, res: Response)
 });
 
 export const deleteAssignment = asyncHandler(async (req: Request, res: Response) => {
-  await prisma.eventAssignment.delete({ where: { id: req.params.assignmentId } });
+  await prisma.eventAssignment.delete({ where: { id: req.params.assignmentId, eventId: req.params.id } });
   res.json({ success: true, message: 'Assignment removed' });
+});
+
+export const saveAssignments = asyncHandler(async (req: Request, res: Response) => {
+  const eventId = req.params.id;
+  const assignments = await prisma.$transaction(async tx => {
+    if (!await tx.event.findUnique({ where: { id: eventId } })) throw ApiError.notFound('Event not found');
+    const ids = req.body.assignments.map((a: any) => a.employeeId);
+    const count = await tx.employee.count({ where: { id: { in: ids }, isActive: true } });
+    if (count !== ids.length) throw ApiError.badRequest('Select active crew members');
+    return Promise.all(req.body.assignments.map((assignment: any) => {
+      const { employeeId, role, notes } = assignment;
+      return tx.eventAssignment.upsert({
+        where: { eventId_employeeId: { eventId, employeeId } },
+        create: { eventId, employeeId, role, notes },
+        update: { role, notes },
+        include: { employee: true },
+      });
+    }));
+  });
+  res.json({ success: true, data: assignments });
 });

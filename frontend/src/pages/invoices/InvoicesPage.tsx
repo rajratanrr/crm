@@ -96,17 +96,16 @@ export default function InvoicesPage() {
   const handleContractSelect = (contractId: string) => {
     const c = contracts.find((item) => item.id === contractId);
     if (!c) {
-      setForm((f) => ({ ...f, contractId: '', customerId: '', subtotal: 0 }));
+      setForm((f) => ({ ...f, contractId: '', customerId: '', subtotal: 0, discount: 0, tax: 0 }));
       return;
     }
-    const finalAmt = Number(c.finalAmount || c.totalAmount || 0);
     setForm((f) => ({
       ...f,
       contractId,
       customerId: c.customerId,
-      subtotal: finalAmt,
-      discount: 0,
-      tax: Math.round(finalAmt * 0.18), // Default 18% GST estimate
+      subtotal: Number(c.subtotal ?? c.finalAmount ?? 0),
+      discount: Number(c.discount) || 0,
+      tax: Number(c.tax) || 0,
     }));
   };
 

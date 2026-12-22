@@ -92,6 +92,7 @@ export default function Deliverables() {
   const [bundleEditing, setBundleEditing] = useState(null)
   const [bundleProjectId, setBundleProjectId] = useState('')
   const [expandedProjects, setExpandedProjects] = useState({})
+  const [search, setSearch] = useState('')
   const [employees, setEmployees] = useState([])
   const fileRef = useRef(null)
 
@@ -111,7 +112,12 @@ export default function Deliverables() {
   )
 
   const weddingProjects = projects.filter((p) => p.projectType === 'WEDDING' || (!p.projectType && !p.name?.toLowerCase().includes('shoot')));
-  const groupedByProject = weddingProjects.map((p) => ({ project: p, deliverables: p.deliverables || [] }))
+  const query = search.trim().toLowerCase()
+  const groupedByProject = weddingProjects.map(project => {
+    const projectMatches = [project.name, project.rawProject?.customer?.fullName, project.clientPhone].some(value => value?.toLowerCase().includes(query))
+    const deliverables = !query || projectMatches ? project.deliverables || [] : (project.deliverables || []).filter(item => [item.name, item.notes, item.status, item.deliveryLink].some(value => value?.toLowerCase().includes(query)))
+    return { project, deliverables, visible: !query || projectMatches || deliverables.length > 0 }
+  }).filter(group => group.visible)
 
   const toggleProject = (projectId) => {
     setExpandedProjects((prev) => ({
@@ -294,9 +300,14 @@ export default function Deliverables() {
         </div>
       </div>
 
+      <div className="mb-4 flex gap-2">
+        <input type="search" aria-label="Search deliverables" className="input flex-1" placeholder="Search projects, clients, deliverables or assigned crew..." value={search} onChange={event => setSearch(event.target.value)} />
+        {search && <button className="btn-outline" onClick={() => setSearch('')}>Clear</button>}
+      </div>
+      {query && groupedByProject.length === 0 && <p role="status" className="card p-8 text-center text-gray-500">No deliverables match your search.</p>}
       <div className="space-y-4">
         {groupedByProject.map((group) => {
-          const isExpanded = !!expandedProjects[group.project.id]
+          const isExpanded = !!query || !!expandedProjects[group.project.id]
           const delCount = group.deliverables.length
 
           return (

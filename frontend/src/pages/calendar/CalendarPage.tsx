@@ -3,40 +3,36 @@ import {
   Calendar as CalendarIcon,
   ChevronLeft,
   ChevronRight,
-  Clock,
   MapPin,
-  Sparkles,
   Heart,
   Shirt,
-  Tag,
-  Filter,
-  Users,
-  Camera,
   Search,
   X,
 } from 'lucide-react';
 import { eventApi, fashionBookingApi, projectApi } from '../../services/api';
 import { formatDate } from '../../lib/utils';
 import StatusBadge from '../../components/ui/StatusBadge';
+import Modal from '../../components/ui/Modal';
+import { buildCalendarItems } from '../../lib/calendar';
+import { useAutoSync } from '../../hooks/useAutoSync';
+import toast from 'react-hot-toast';
 
 type CalendarFilter = 'ALL' | 'WEDDING' | 'FASHION';
 
-export default function CalendarPage() {
-  const [filter, setFilter] = useState<CalendarFilter>('ALL');
+export default function CalendarPage({ initialFilter = 'ALL' }: { initialFilter?: CalendarFilter }) {
+  const [filter, setFilter] = useState<CalendarFilter>(initialFilter);
   const [currentDate, setCurrentDate] = useState(new Date());
   const [events, setEvents] = useState<any[]>([]);
   const [bookings, setBookings] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
-  const [selectedDayEvents, setSelectedDayEvents] = useState<any[]>([]);
   const [selectedDateStr, setSelectedDateStr] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState('');
 
   const loadAll = async () => {
     try {
-      setLoading(true);
       const [evtRes, bkgRes, prjRes] = await Promise.all([
-        eventApi.getAll(),
+        eventApi.getCalendar(),
         fashionBookingApi.getAll(),
         projectApi.getAll(),
       ]);
@@ -44,7 +40,7 @@ export default function CalendarPage() {
       setBookings(bkgRes.data.data || []);
       setProjects(prjRes.data.data || []);
     } catch (err) {
-      console.error('Failed to load calendar data', err);
+      toast.error('Failed to load calendar data');
     } finally {
       setLoading(false);
     }
@@ -54,52 +50,8 @@ export default function CalendarPage() {
     loadAll();
   }, []);
 
-  // Standardize items into CalendarItems
-  const calendarItems: any[] = [];
-
-  if (filter === 'ALL' || filter === 'WEDDING') {
-    events.forEach((evt) => {
-      const date = evt.startDate ? new Date(evt.startDate) : null;
-      if (date && !isNaN(date.getTime())) {
-        // Find the project name for this event
-        const linkedProject = projects.find((p: any) => p.id === evt.projectId);
-        const projectName = linkedProject?.name || evt.customer?.fullName || evt.eventName;
-        calendarItems.push({
-          id: `evt-${evt.id}`,
-          title: projectName,
-          eventName: evt.eventName,
-          date: date,
-          dateKey: date.toISOString().slice(0, 10),
-          type: 'WEDDING',
-          subType: evt.eventType?.replace(/_/g, ' '),
-          location: evt.venue || evt.city || 'Venue',
-          client: evt.customer?.fullName,
-          status: evt.status,
-          raw: evt,
-        });
-      }
-    });
-  }
-
-  if (filter === 'ALL' || filter === 'FASHION') {
-    bookings.forEach((bkg) => {
-      const date = bkg.date ? new Date(bkg.date) : null;
-      if (date && !isNaN(date.getTime())) {
-        calendarItems.push({
-          id: `bkg-${bkg.id}`,
-          title: `${bkg.bayName} - ${bkg.customer?.fullName || 'Client Shoot'}`,
-          date: date,
-          dateKey: date.toISOString().slice(0, 10),
-          type: 'FASHION',
-          subType: `${bkg.startTime || ''} - ${bkg.endTime || ''}`,
-          location: `Bay: ${bkg.bayName}`,
-          client: bkg.customer?.fullName,
-          status: bkg.status,
-          raw: bkg,
-        });
-      }
-    });
-  }
+  useAutoSync(loadAll);
+  const calendarItems = buildCalendarItems(events, bookings, projects).filter(item => filter === 'ALL' || item.type === filter);
 
   // Month navigation
   const year = currentDate.getFullYear();
@@ -161,8 +113,9 @@ export default function CalendarPage() {
   const handleCellClick = (cell: { day: number | null; dateKey: string | null; items: any[] }) => {
     if (!cell.day || !cell.dateKey) return;
     setSelectedDateStr(cell.dateKey);
-    setSelectedDayEvents(cell.items);
   };
+
+  const selectedDayEvents = filteredCalendarItems.filter(item => item.dateKey === selectedDateStr);
 
   return (
     <div className="space-y-6">
@@ -171,7 +124,7 @@ export default function CalendarPage() {
         <div>
           <div className="flex items-center gap-2">
             <h1 className="text-2xl font-bold tracking-tight text-gray-900">
-              Studio Master Calendar
+              {initialFilter === 'WEDDING' ? 'Wedding Calendar' : 'Studio Master Calendar'}
             </h1>
             <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#FAF5EB] text-[#9A7318] border border-[#C59B27]/30">
               Shoots & Bookings
@@ -275,11 +228,12 @@ export default function CalendarPage() {
             <span className="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block" /> Wedding Event
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="w-2.5 h-2.5 rounded-full bg-purple-600 inline-block" /> Studio Bay Booking
+            <span className="w-2.5 h-2.5 rounded-full bg-purple-600 inline-block" /> Fashion Shoot / Studio Rental
           </span>
         </div>
       </div>
 
+      {loading && <p role="status" className="text-sm text-gray-500">Loading calendar…</p>}
       {/* Month Grid */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
         {/* Days Header */}
@@ -363,8 +317,8 @@ export default function CalendarPage() {
       </div>
 
       {/* Selected Day Agenda View */}
-      {selectedDateStr && (
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-3 animate-in fade-in">
+      <Modal isOpen={!!selectedDateStr} onClose={() => setSelectedDateStr('')} title={`Schedule for ${formatDate(selectedDateStr)}`} size="lg">
+        <div className="space-y-3">
           <div className="flex items-center justify-between border-b border-gray-100 pb-2">
             <div className="flex items-center gap-2">
               <CalendarIcon className="w-4 h-4 text-[#C59B27]" />
@@ -412,6 +366,14 @@ export default function CalendarPage() {
                     </div>
                     <StatusBadge status={item.status} />
                   </div>
+                  <div className="mt-2 space-y-1 text-xs text-gray-600">
+                    {item.phone && <p>Contact: <a className="text-blue-600" href={`tel:${item.phone}`}>{item.phone}</a></p>}
+                    {item.email && <p><a className="text-blue-600" href={`mailto:${item.email}`}>{item.email}</a></p>}
+                    {item.kind === 'EVENT' && <>
+                      <p><strong>Team requirements:</strong> {(Array.isArray(item.raw.requirements) ? item.raw.requirements : []).map((requirement: any) => `${requirement.role} ×${requirement.count}`).join(', ') || 'Not specified'}</p>
+                      <p><strong>Assigned crew:</strong> {(item.raw.assignments || []).map((assignment: any) => `${assignment.employee?.name || 'Crew'} (${assignment.role?.replace(/_/g, ' ') || 'Crew'})`).join(', ') || 'Not assigned yet'}</p>
+                    </>}
+                  </div>
                   <div className="mt-2 pt-2 border-t border-gray-200/50 flex items-center justify-between text-[11px] text-gray-600">
                     <span className="flex items-center gap-1">
                       <MapPin className="w-3 h-3 text-gray-400" /> {item.location}
@@ -425,7 +387,7 @@ export default function CalendarPage() {
             </div>
           )}
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

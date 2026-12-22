@@ -1,7 +1,8 @@
 import { prisma } from "../lib/prisma";
+import { Prisma } from "@prisma/client";
 
-export async function generateCustomerCode(): Promise<string> {
-  const customers = await prisma.customer.findMany({
+export async function generateCustomerCode(db: Prisma.TransactionClient = prisma): Promise<string> {
+  const customers = await db.customer.findMany({
     where: { customerCode: { startsWith: 'CUST-' } },
     select: { customerCode: true },
   });
@@ -13,14 +14,14 @@ export async function generateCustomerCode(): Promise<string> {
   let nextNum = maxNum + 1;
   while (true) {
     const candidate = `CUST-${String(nextNum).padStart(4, '0')}`;
-    const exists = await prisma.customer.findUnique({ where: { customerCode: candidate } });
+    const exists = await db.customer.findUnique({ where: { customerCode: candidate } });
     if (!exists) return candidate;
     nextNum++;
   }
 }
 
-export async function generateContractNumber(): Promise<string> {
-  const contracts = await prisma.contract.findMany({
+export async function generateContractNumber(db: Prisma.TransactionClient = prisma): Promise<string> {
+  const contracts = await db.contract.findMany({
     where: { contractNumber: { startsWith: 'CON-' } },
     select: { contractNumber: true },
   });
@@ -32,14 +33,14 @@ export async function generateContractNumber(): Promise<string> {
   let nextNum = maxNum + 1;
   while (true) {
     const candidate = `CON-${String(nextNum).padStart(4, '0')}`;
-    const exists = await prisma.contract.findUnique({ where: { contractNumber: candidate } });
+    const exists = await db.contract.findUnique({ where: { contractNumber: candidate } });
     if (!exists) return candidate;
     nextNum++;
   }
 }
 
-export async function generateInvoiceNumber(): Promise<string> {
-  const invoices = await prisma.invoice.findMany({
+export async function generateInvoiceNumber(db: Prisma.TransactionClient = prisma): Promise<string> {
+  const invoices = await db.invoice.findMany({
     where: { invoiceNumber: { startsWith: 'INV-' } },
     select: { invoiceNumber: true },
   });
@@ -51,15 +52,15 @@ export async function generateInvoiceNumber(): Promise<string> {
   let nextNum = maxNum + 1;
   while (true) {
     const candidate = `INV-${String(nextNum).padStart(4, '0')}`;
-    const exists = await prisma.invoice.findUnique({ where: { invoiceNumber: candidate } });
+    const exists = await db.invoice.findUnique({ where: { invoiceNumber: candidate } });
     if (!exists) return candidate;
     nextNum++;
   }
 }
 
-export async function generateProjectNumber(isFashion: boolean): Promise<string> {
+export async function generateProjectNumber(isFashion: boolean, db: Prisma.TransactionClient = prisma): Promise<string> {
   const prefix = isFashion ? 'FSH' : 'WED';
-  const projects = await prisma.project.findMany({
+  const projects = await db.project.findMany({
     where: { projectNumber: { startsWith: `${prefix}-` } },
     select: { projectNumber: true },
   });
@@ -71,14 +72,14 @@ export async function generateProjectNumber(isFashion: boolean): Promise<string>
   let nextNum = maxNum + 1;
   while (true) {
     const candidate = `${prefix}-${String(nextNum).padStart(4, '0')}`;
-    const exists = await prisma.project.findUnique({ where: { projectNumber: candidate } });
+    const exists = await db.project.findUnique({ where: { projectNumber: candidate } });
     if (!exists) return candidate;
     nextNum++;
   }
 }
 
-export async function generateEventCode(): Promise<string> {
-  const events = await prisma.event.findMany({
+export async function generateEventCode(db: Prisma.TransactionClient = prisma): Promise<string> {
+  const events = await db.event.findMany({
     where: { eventCode: { startsWith: 'EVT-' } },
     select: { eventCode: true },
   });
@@ -90,14 +91,14 @@ export async function generateEventCode(): Promise<string> {
   let nextNum = maxNum + 1;
   while (true) {
     const candidate = `EVT-${String(nextNum).padStart(4, '0')}`;
-    const exists = await prisma.event.findUnique({ where: { eventCode: candidate } });
+    const exists = await db.event.findUnique({ where: { eventCode: candidate } });
     if (!exists) return candidate;
     nextNum++;
   }
 }
 
-export async function generateLeadNumber(): Promise<string> {
-  const leads = await prisma.lead.findMany({
+export async function generateLeadNumber(db: Prisma.TransactionClient = prisma): Promise<string> {
+  const leads = await db.lead.findMany({
     where: { leadNumber: { startsWith: 'LEAD-' } },
     select: { leadNumber: true },
   });
@@ -109,7 +110,7 @@ export async function generateLeadNumber(): Promise<string> {
   let nextNum = maxNum + 1;
   while (true) {
     const candidate = `LEAD-${String(nextNum).padStart(4, '0')}`;
-    const exists = await prisma.lead.findUnique({ where: { leadNumber: candidate } });
+    const exists = await db.lead.findUnique({ where: { leadNumber: candidate } });
     if (!exists) return candidate;
     nextNum++;
   }
