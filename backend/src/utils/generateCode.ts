@@ -19,8 +19,8 @@ export async function generateCustomerCode(): Promise<string> {
   }
 }
 
-export async function generateContractNumber(): Promise<string> {
-  const contracts = await prisma.contract.findMany({
+export async function generateContractNumber(db: Pick<typeof prisma, 'contract'> = prisma): Promise<string> {
+  const contracts = await db.contract.findMany({
     where: { contractNumber: { startsWith: 'CON-' } },
     select: { contractNumber: true },
   });
@@ -32,7 +32,7 @@ export async function generateContractNumber(): Promise<string> {
   let nextNum = maxNum + 1;
   while (true) {
     const candidate = `CON-${String(nextNum).padStart(4, '0')}`;
-    const exists = await prisma.contract.findUnique({ where: { contractNumber: candidate } });
+    const exists = await db.contract.findUnique({ where: { contractNumber: candidate } });
     if (!exists) return candidate;
     nextNum++;
   }

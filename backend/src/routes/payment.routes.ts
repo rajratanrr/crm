@@ -3,6 +3,7 @@ import {
   getPayments,
   getPaymentsByClient,
   getFinanceSummary,
+  getPaymentStats,
   getPayment,
   createPayment,
   updatePayment,
@@ -15,6 +16,7 @@ const router = Router();
 router.use(authenticate);
 
 router.get('/finance-summary', getFinanceSummary);
+router.get('/stats', getPaymentStats);
 router.get('/by-client', getPaymentsByClient);
 router.get('/', getPayments);
 router.get('/:id', getPayment);

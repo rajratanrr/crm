@@ -1,8 +1,9 @@
+import { businessDate } from '../../lib/finance';
 import { useEffect, useState, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Search, Users, Heart, Shirt, CreditCard, IndianRupee, Calendar, CheckCircle2, Trash2, Upload, Download } from 'lucide-react';
 import ImportModal from '../../components/common/ImportModal';
-import { customerApi, paymentApi, projectApi } from '../../services/api';
+import { allPages, customerApi, paymentApi, projectApi } from '../../services/api';
 import { formatCurrency, formatDate } from '../../lib/utils';
 import { useAutoSync } from '../../hooks/useAutoSync';
 import Modal from '../../components/ui/Modal';
@@ -40,7 +41,7 @@ export default function CustomersPage({ domainFilter }: { domainFilter?: 'WEDDIN
     projectId: '',
     paymentMethod: 'UPI',
     paymentType: 'ADVANCE',
-    paymentDate: new Date().toISOString().slice(0, 10),
+    paymentDate: businessDate(),
     transactionId: '',
     notes: '',
   });
@@ -49,11 +50,11 @@ export default function CustomersPage({ domainFilter }: { domainFilter?: 'WEDDIN
 
   const load = useCallback(async () => {
     try {
-      const { data } = await customerApi.getAll({
+      const rows = await allPages(customerApi.getAll, {
         search,
         clientType: domainFilter ? domainFilter : activeTab !== 'ALL' ? activeTab : undefined,
       });
-      setCustomers(data.data);
+      setCustomers(rows);
     } catch {
       // Background auto-sync fail silently
     } finally {
@@ -146,7 +147,7 @@ export default function CustomersPage({ domainFilter }: { domainFilter?: 'WEDDIN
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.setAttribute("href", encodedUri);
-    link.setAttribute("download", `pfs_real_clients_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute("download", `pfs_real_clients_${businessDate()}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -161,14 +162,14 @@ export default function CustomersPage({ domainFilter }: { domainFilter?: 'WEDDIN
       projectId: '',
       paymentMethod: 'UPI',
       paymentType: c.totalPaid > 0 ? 'INSTALLMENT' : 'ADVANCE',
-      paymentDate: new Date().toISOString().slice(0, 10),
+      paymentDate: businessDate(),
       transactionId: '',
       notes: '',
     });
 
     try {
       const res = await projectApi.getAll({ customerId: c.id });
-      const projs = res.data.data || [];
+      const projs = (res.data.data || []).filter((p: any) => p.status !== 'CANCELLED');
       setClientProjects(projs);
       if (projs.length === 1) {
         setPaymentForm((f) => ({ ...f, projectId: projs[0].id }));
@@ -194,6 +195,7 @@ export default function CustomersPage({ domainFilter }: { domainFilter?: 'WEDDIN
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (paymentSubmitting) return;
     const amt = Number(paymentForm.amount);
     if (!amt || amt <= 0) {
       toast.error('Please enter a valid payment amount');
@@ -611,8 +613,8 @@ export default function CustomersPage({ domainFilter }: { domainFilter?: 'WEDDIN
                 <input
                   required
                   type="number"
-                  min="1"
-                  step="any"
+                  min="0.01"
+                  step="0.01"
                   placeholder="Enter amount paid"
                   value={paymentForm.amount}
                   onChange={(e) => setPaymentForm({ ...paymentForm, amount: e.target.value })}
@@ -634,7 +636,7 @@ export default function CustomersPage({ domainFilter }: { domainFilter?: 'WEDDIN
                   <option value="">General Client Payment (No project linked)</option>
                   {clientProjects.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({p.projectNumber}) — Budget: ₹{Number(p.budget).toLocaleString('en-IN')}
+                      {p.name} ({p.projectNumber}) — Due {formatCurrency(p.remainingAmount)}
                     </option>
                   ))}
                 </select>

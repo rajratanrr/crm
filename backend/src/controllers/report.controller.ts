@@ -1,3 +1,4 @@
+import { agreementLinks, agreementReceipts, monthlyReceipts, paymentLinks, receiptFields, receiptPaise, receivedPaise, isReceived, rupees } from '../lib/finance';
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
 
@@ -6,15 +7,17 @@ import { asyncHandler } from '../utils/asyncHandler';
 
 
 export const getRevenueReport = asyncHandler(async (req: Request, res: Response) => {
-  const payments = await prisma.payment.findMany({ select: { amount: true, paymentDate: true, paymentMethod: true }, orderBy: { paymentDate: 'asc' } });
-  const monthly: Record<string, number> = {};
-  const byMethod: Record<string, number> = {};
-  payments.forEach((p) => {
-    const key = `${p.paymentDate.getFullYear()}-${String(p.paymentDate.getMonth() + 1).padStart(2, '0')}`;
-    monthly[key] = (monthly[key] || 0) + Number(p.amount);
-    byMethod[p.paymentMethod] = (byMethod[p.paymentMethod] || 0) + Number(p.amount);
+  const payments = await prisma.payment.findMany({
+    select: { ...receiptFields, ...paymentLinks, paymentDate: true, paymentMethod: true, domain: true },
   });
-  res.json({ success: true, data: { monthly: Object.entries(monthly).map(([m, a]) => ({ month: m, amount: a })), byMethod: Object.entries(byMethod).map(([m, a]) => ({ method: m, amount: a })) } });
+  const byMethod: Record<string, number> = {};
+  for (const p of payments.filter(isReceived)) {
+    byMethod[p.paymentMethod] = (byMethod[p.paymentMethod] || 0) + receiptPaise(p);
+  }
+  res.json({ success: true, data: {
+    monthly: monthlyReceipts(payments),
+    byMethod: Object.entries(byMethod).map(([method, amount]) => ({ method, amount: rupees(amount) })),
+  } });
 });
 
 export const getCustomerReport = asyncHandler(async (req: Request, res: Response) => {
@@ -47,16 +50,24 @@ export const getEventReport = asyncHandler(async (req: Request, res: Response) =
 });
 
 export const getPackageReport = asyncHandler(async (req: Request, res: Response) => {
-  const packages = await prisma.package.findMany({ include: { _count: { select: { contracts: true } }, contracts: { select: { finalAmount: true } } } });
-  const data = packages.map((p) => ({ name: p.name, contractCount: p._count.contracts, totalRevenue: p.contracts.reduce((s, c) => s + Number(c.finalAmount), 0) }));
+  const packages = await prisma.package.findMany({
+    select: { name: true, contracts: { select: { status: true, project: { select: agreementLinks }, payments: { select: receiptFields } } } },
+  });
+  const data = packages.map(p => ({ name: p.name, contractCount: p.contracts.length,
+    totalRevenue: rupees(receivedPaise(p.contracts.flatMap(c => agreementReceipts(c)))) }));
   res.json({ success: true, data });
 });
 
 export const getPaymentReport = asyncHandler(async (req: Request, res: Response) => {
-  const payments = await prisma.payment.findMany({ select: { amount: true, paymentDate: true, paymentType: true } });
+  const payments = await prisma.payment.findMany({ select: receiptFields });
   const byType: Record<string, number> = {};
-  payments.forEach((p) => { byType[p.paymentType] = (byType[p.paymentType] || 0) + Number(p.amount); });
-  res.json({ success: true, data: { byType: Object.entries(byType).map(([t, a]) => ({ type: t, amount: a })), total: payments.reduce((s, p) => s + Number(p.amount), 0) } });
+  for (const p of payments.filter(isReceived)) {
+    byType[p.paymentType] = (byType[p.paymentType] || 0) + receiptPaise(p);
+  }
+  res.json({ success: true, data: {
+    byType: Object.entries(byType).map(([type, amount]) => ({ type, amount: rupees(amount) })),
+    total: rupees(receivedPaise(payments)),
+  } });
 });
 
 export const getTeamReport = asyncHandler(async (req: Request, res: Response) => {

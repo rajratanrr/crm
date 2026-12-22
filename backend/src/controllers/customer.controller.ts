@@ -1,3 +1,4 @@
+import { accountBalance, accountFields } from '../lib/finance';
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
 
@@ -29,27 +30,10 @@ export const getCustomers = asyncHandler(async (req: Request, res: Response) => 
       where,
       skip,
       take: parseInt(limit),
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: {
         _count: { select: { events: true, contracts: true, projects: true } },
-        contracts: {
-          select: {
-            id: true,
-            projectId: true,
-            finalAmount: true,
-          },
-        },
-        projects: {
-          select: {
-            id: true,
-            budget: true,
-          },
-        },
-        payments: {
-          select: {
-            amount: true,
-          },
-        },
+        ...accountFields,
         fashionClientModels: {
           include: {
             model: {
@@ -64,15 +48,7 @@ export const getCustomers = asyncHandler(async (req: Request, res: Response) => 
   ]);
 
   const data = customers.map((c) => {
-    const contractSum = c.contracts.reduce((sum, con) => sum + Number(con.finalAmount), 0);
-    const linkedProjectIds = new Set(c.contracts.map(con => con.projectId).filter(Boolean));
-    const unlinkedProjectsSum = c.projects
-      .filter(p => !linkedProjectIds.has(p.id))
-      .reduce((sum, p) => sum + Number(p.budget), 0);
-    const totalContractValue = contractSum + unlinkedProjectsSum;
-
-    const totalPaid = c.payments.reduce((sum, p) => sum + Number(p.amount), 0);
-    const remainingAmount = Math.max(0, totalContractValue - totalPaid);
+    const { totalContractValue, totalPaid, remainingAmount } = accountBalance(c);
 
     const { contracts: _, projects: __, payments: ___, ...customer } = c;
     return {
@@ -109,14 +85,7 @@ export const getCustomer = asyncHandler(async (req: Request, res: Response) => {
 
   if (!customer) throw ApiError.notFound('Customer not found');
 
-  const contractSum = customer.contracts.reduce((sum, con) => sum + Number(con.finalAmount), 0);
-  const linkedProjectIds = new Set(customer.contracts.map(con => con.projectId).filter(Boolean));
-  const unlinkedProjectsSum = (customer.projects || [])
-    .filter(p => !linkedProjectIds.has(p.id))
-    .reduce((sum, p) => sum + Number(p.budget), 0);
-  const totalContractValue = contractSum + unlinkedProjectsSum;
-  const totalPaid = customer.payments.reduce((sum, p) => sum + Number(p.amount), 0);
-  const remainingAmount = Math.max(0, totalContractValue - totalPaid);
+  const { totalContractValue, totalPaid, remainingAmount } = accountBalance(customer);
 
   res.json({
     success: true,
