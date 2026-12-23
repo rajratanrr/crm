@@ -1,8 +1,10 @@
+import { agreementLinks, agreementTotals, billTotal, money, paise, receiptFields, rupees } from '../lib/finance';
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
 import { generateContractNumber } from '../utils/generateCode';
+import { hasStandardGst } from '../utils/projectFinance';
 
 export const getContracts = asyncHandler(async (req: Request, res: Response) => {
   const { status, search, domain, projectId, customerId, page = '1', limit = '50' } = req.query as any;
@@ -16,7 +18,7 @@ export const getContracts = asyncHandler(async (req: Request, res: Response) => 
   if (domain && (domain === 'WEDDING' || domain === 'FASHION')) {
     where.OR = [
       { project: { projectType: domain } },
-      { customer: { clientType: domain } },
+      { projectId: null, customer: { clientType: domain } },
     ];
   }
 
@@ -40,30 +42,20 @@ export const getContracts = asyncHandler(async (req: Request, res: Response) => 
       where,
       skip,
       take: parseInt(limit),
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       include: {
         customer: { select: { id: true, fullName: true, phone: true, clientType: true } },
         event: { select: { id: true, eventName: true, eventType: true } },
-        project: { select: { id: true, name: true, projectType: true, projectNumber: true, budget: true } },
+        project: { select: { ...agreementLinks, id: true, name: true, projectType: true, projectNumber: true, budget: true } },
         package: { select: { id: true, name: true, basePrice: true } },
-        payments: { select: { id: true, amount: true, paymentStatus: true } },
+        payments: { select: { id: true, ...receiptFields } },
         items: true,
       },
     }),
     prisma.contract.count({ where }),
   ]);
 
-  const data = contracts.map((c) => {
-    // Only count received payments (ADVANCE, DONE, or legacy null)
-    const receivedPayments = c.payments.filter((p) => !p.paymentStatus || p.paymentStatus === 'ADVANCE' || p.paymentStatus === 'DONE');
-    const totalPaid = receivedPayments.reduce((s, p) => s + Number(p.amount), 0);
-    const finalAmount = Number(c.finalAmount);
-    return {
-      ...c,
-      totalPaid,
-      remainingAmount: Math.max(0, finalAmount - totalPaid),
-    };
-  });
+  const data = contracts.map(c => ({ ...c, ...agreementTotals(c) }));
 
   res.json({
     success: true,
@@ -83,7 +75,9 @@ export const getContract = asyncHandler(async (req: Request, res: Response) => {
     include: {
       customer: true,
       event: true,
-      project: true,
+      project: { include: {
+        _count: agreementLinks._count, payments: { where: { contractId: null } },
+      } },
       package: { include: { services: true } },
       items: true,
       payments: { orderBy: { paymentDate: 'desc' } },
@@ -92,27 +86,17 @@ export const getContract = asyncHandler(async (req: Request, res: Response) => {
     },
   });
   if (!contract) throw ApiError.notFound('Contract not found');
-  const receivedPayments = contract.payments.filter((p) => !p.paymentStatus || p.paymentStatus === 'ADVANCE' || p.paymentStatus === 'DONE');
-  const totalPaid = receivedPayments.reduce((s, p) => s + Number(p.amount), 0);
-  const finalAmount = Number(contract.finalAmount);
-  res.json({
-    success: true,
-    data: {
-      ...contract,
-      totalPaid,
-      remainingAmount: Math.max(0, finalAmount - totalPaid),
-    },
-  });
+  res.json({ success: true, data: { ...contract, ...agreementTotals(contract) } });
 });
 
 export const createContract = asyncHandler(async (req: Request, res: Response) => {
   const { items, ...contractData } = req.body;
   const contractNumber = await generateContractNumber();
 
-  const subtotal = Number(contractData.subtotal) || 0;
-  const discount = Number(contractData.discount) || 0;
-  const tax = Number(contractData.tax) || 0;
-  const finalAmount = Math.max(0, subtotal - discount + tax);
+  const subtotal = money(contractData.subtotal ?? 0, 'Subtotal');
+  const discount = money(contractData.discount ?? 0, 'Discount');
+  const tax = money(contractData.tax ?? 0, 'Tax');
+  const finalAmount = billTotal(subtotal, discount, tax);
 
   // Sanitize relation foreign keys
   const customerId = contractData.customerId;
@@ -121,6 +105,9 @@ export const createContract = asyncHandler(async (req: Request, res: Response) =
   const packageId = contractData.packageId && contractData.packageId !== '' ? contractData.packageId : null;
 
   const contract = await prisma.$transaction(async (tx) => {
+    if (projectId && !await tx.project.findFirst({ where: { id: projectId, customerId } })) {
+      throw ApiError.badRequest('Project and contract must belong to the same client');
+    }
     const c = await tx.contract.create({
       data: {
         contractNumber,
@@ -140,8 +127,8 @@ export const createContract = asyncHandler(async (req: Request, res: Response) =
             serviceName: item.serviceName,
             description: item.description || null,
             quantity: Number(item.quantity) || 1,
-            unitPrice: Number(item.unitPrice) || 0,
-            totalPrice: (Number(item.quantity) || 1) * (Number(item.unitPrice) || 0),
+            unitPrice: money(item.unitPrice, 'Unit price'),
+            totalPrice: rupees((item.quantity || 1) * paise(item.unitPrice)),
           })),
         } : undefined,
       },
@@ -158,7 +145,7 @@ export const createContract = asyncHandler(async (req: Request, res: Response) =
     if (projectId && finalAmount > 0) {
       await tx.project.update({
         where: { id: projectId },
-        data: { budget: finalAmount },
+        data: { budget: finalAmount, applyGst: c.project?.projectType === 'FASHION' && hasStandardGst(c) },
       });
     }
 
@@ -177,10 +164,10 @@ export const updateContract = asyncHandler(async (req: Request, res: Response) =
 
   const { items, ...contractData } = req.body;
 
-  const subtotal = contractData.subtotal !== undefined ? Number(contractData.subtotal) : Number(existing.subtotal);
-  const discount = contractData.discount !== undefined ? Number(contractData.discount) : Number(existing.discount);
-  const tax = contractData.tax !== undefined ? Number(contractData.tax) : Number(existing.tax);
-  const finalAmount = Math.max(0, subtotal - discount + tax);
+  const subtotal = contractData.subtotal !== undefined ? money(contractData.subtotal, 'Subtotal') : Number(existing.subtotal);
+  const discount = contractData.discount !== undefined ? money(contractData.discount, 'Discount') : Number(existing.discount);
+  const tax = contractData.tax !== undefined ? money(contractData.tax, 'Tax') : Number(existing.tax);
+  const finalAmount = billTotal(subtotal, discount, tax);
 
   contractData.subtotal = subtotal;
   contractData.discount = discount;
@@ -193,6 +180,14 @@ export const updateContract = asyncHandler(async (req: Request, res: Response) =
   if (contractData.packageId === '') contractData.packageId = null;
 
   const contract = await prisma.$transaction(async (tx) => {
+    const projectId = contractData.projectId === undefined ? existing.projectId : contractData.projectId;
+    if (projectId && !await tx.project.findFirst({ where: { id: projectId, customerId: contractData.customerId || existing.customerId } })) {
+      throw ApiError.badRequest('Project and contract must belong to the same client');
+    }
+    if ((projectId !== existing.projectId || (contractData.customerId && contractData.customerId !== existing.customerId))
+        && await tx.payment.count({ where: { contractId: existing.id } })) {
+      throw ApiError.badRequest('A contract with payments cannot change client or project');
+    }
     if (items && Array.isArray(items)) {
       await tx.contractItem.deleteMany({ where: { contractId: req.params.id } });
       await tx.contractItem.createMany({
@@ -201,8 +196,8 @@ export const updateContract = asyncHandler(async (req: Request, res: Response) =
           serviceName: item.serviceName,
           description: item.description || null,
           quantity: Number(item.quantity) || 1,
-          unitPrice: Number(item.unitPrice) || 0,
-          totalPrice: (Number(item.quantity) || 1) * (Number(item.unitPrice) || 0),
+          unitPrice: money(item.unitPrice, 'Unit price'),
+          totalPrice: rupees((item.quantity || 1) * paise(item.unitPrice)),
         })),
       });
     }
@@ -221,11 +216,11 @@ export const updateContract = asyncHandler(async (req: Request, res: Response) =
     });
 
     // Sync project budget if linked
-    const linkedProjId = updated.projectId || existing.projectId;
+    const linkedProjId = updated.projectId;
     if (linkedProjId && finalAmount > 0) {
       await tx.project.update({
         where: { id: linkedProjId },
-        data: { budget: finalAmount },
+        data: { budget: finalAmount, applyGst: updated.project?.projectType === 'FASHION' && hasStandardGst(updated) },
       });
     }
 

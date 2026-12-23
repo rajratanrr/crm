@@ -137,6 +137,30 @@ test('invalid related data rolls back project, tax, contract, models and payment
   await api(`/projects/${project.id}`, 'PUT', { applyGst: 'yes' }, token, 400);
 });
 
+test('legacy GST quotes reopen correctly and editing them preserves issued and partial invoices', async () => {
+  const client = await customer();
+  const project = await api('/projects', 'POST', {
+    name: 'Legacy GST quote', projectType: 'FASHION', customerId: client.id, budget: 8000, applyGst: true,
+  }, token, 201);
+  const contractId = project.contracts[0].id;
+  await prisma.project.update({ where: { id: project.id }, data: { applyGst: null } });
+  const saved = await api(`/projects/${project.id}`);
+  assert.equal(saved.applyGst, true);
+  assert.equal(saved.contractSubtotal, 8000);
+  assert.equal((await api(`/projects/${project.id}/financial-summary`)).taxAmount, 1440);
+  const invoice = { customerId: client.id, contractId, issueDate: '2026-12-22', subtotal: 8000, tax: 1440 };
+  const issued = await api('/invoices', 'POST', { ...invoice, status: 'SENT' }, token, 201);
+  const partial = await api('/invoices', 'POST', { ...invoice, subtotal: 4000, tax: 720 }, token, 201);
+  await api(`/projects/${project.id}`, 'PUT', { contractSubtotal: 8000, applyGst: false });
+  assert.equal(Number((await api(`/invoices/${issued.id}`)).total), 9440);
+  assert.equal(Number((await api(`/invoices/${partial.id}`)).total), 4720);
+  await api(`/contracts/${contractId}`, 'PUT', { subtotal: 8000, discount: 100, tax: 250 });
+  await api(`/projects/${project.id}`, 'PUT', { budget: 8200 });
+  const adjusted = await api(`/contracts/${contractId}`);
+  assert.deepEqual([Number(adjusted.subtotal), Number(adjusted.discount), Number(adjusted.tax)], [8050, 100, 250]);
+  await api(`/projects/${project.id}`, 'PUT', { contractSubtotal: 8200, applyGst: true }, token, 400);
+});
+
 test('wedding contact, schedule times, requirements and distinct crew roles survive updates and reloads', async () => {
   const client = await customer('WEDDING');
   const details = {
@@ -254,7 +278,7 @@ test('calendar merges fashion shoots and rentals, uses project names, and does n
 });
 
 test('zero-priced shoots never inherit internal costs; pending payments and refunds preserve the balance', () => {
-  const summary = projectFinancials({ budget: 0, baseBudget: 5000, modelAssignments: [{ modelRate: 950 }], payments: [] });
+  const summary = projectFinancials({ budget: 0, applyGst: false, baseBudget: 5000, studioAmount: 5000, modelAssignments: [{ modelRate: 950 }], payments: [] });
   assert.equal(summary.contractAmount, 0);
   assert.equal(summary.totalBudget, 5950);
   assert.equal(projectFinancials({ budget: 9440, applyGst: true, payments: [{ amount: 2000, paymentStatus: 'ADVANCE' }, { amount: 500, paymentStatus: 'PENDING' }, { amount: 100, paymentType: 'REFUND', paymentStatus: 'DONE' }] }).pendingAmount, 7540);
@@ -279,7 +303,9 @@ test('the additive database upgrade is repeatable and preserves existing project
     const event = (await tx.$queryRawUnsafe('SELECT * FROM events'))[0];
     const assignment = (await tx.$queryRawUnsafe('SELECT * FROM event_assignments'))[0];
     assert.equal(Number(project.budget), 8000);
-    assert.equal(project.applyGst, false);
+    assert.equal(project.applyGst, null);
+    await tx.$executeRawUnsafe('INSERT INTO projects (id, budget) VALUES (2, 0)');
+    assert.equal((await tx.$queryRawUnsafe('SELECT "applyGst" FROM projects WHERE id = 2'))[0].applyGst, false);
     assert.equal(event.eventName, 'Existing wedding');
     assert.deepEqual(event.requirements, []);
     assert.equal(assignment.role, 'PHOTOGRAPHER');

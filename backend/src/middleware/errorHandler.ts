@@ -28,6 +28,11 @@ export const errorHandler = (err: any, req: Request, res: Response, next: NextFu
   }
 
   // Handle Prisma relation constraint violation
+  if (err?.code === 'P2034') {
+    res.status(409).json({ success: false, message: 'The booking changed during your save. Refresh and try again.' });
+    return;
+  }
+
   if (err?.code === 'P2003') {
     return res.status(400).json({
       success: false,

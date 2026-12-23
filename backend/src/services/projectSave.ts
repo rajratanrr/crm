@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma';
 import { ApiError } from '../utils/ApiError';
 import { generateContractNumber, generateEventCode, generateProjectNumber } from '../utils/generateCode';
-import { money, nonNegativeMoney, projectFinancials, receivedAmount, resolveProjectBilling } from '../utils/projectFinance';
+import { businessDate, money, paise, rupees, receivedPaise, accountSelect, accountBalance } from '../lib/finance';
+import { legacyPayments, projectBilling, resolveProjectBilling, withTotals } from '../utils/projectFinance';
 import { requirementsSchema, timeSchema } from '../validators/event.validator';
 
 const weddingDetailsSchema = z.object({
@@ -30,7 +31,7 @@ const weddingDetailsSchema = z.object({
 const projectInclude = {
   customer: true,
   payments: true,
-  contracts: true,
+  contracts: { include: { payments: legacyPayments } },
   events: { include: { assignments: { include: { employee: true } } } },
   deliverables: true,
   modelAssignments: { include: { model: true } },
@@ -97,8 +98,19 @@ async function saveWeddingDetails(tx: Prisma.TransactionClient, project: any, in
 
 export async function saveProject(input: any, id?: string) {
   return prisma.$transaction(async tx => {
-    const existing = id ? await tx.project.findUnique({ where: { id } }) : null;
+    const existing = id ? await tx.project.findUnique({
+      where: { id },
+      include: {
+        contracts: { where: { status: { not: 'CANCELLED' } } },
+        _count: { select: { payments: true } },
+      },
+    }) : null;
     if (id && !existing) throw ApiError.notFound('Project not found');
+    if (existing && (existing._count.payments || existing.contracts.length) &&
+        ((input.customerId !== undefined && input.customerId !== existing.customerId) ||
+         (input.projectType !== undefined && input.projectType !== existing.projectType))) {
+      throw ApiError.badRequest('A project with payments or contracts cannot change client or business');
+    }
     const isFashion = (input.projectType ?? existing?.projectType) === 'FASHION';
     const data: any = {};
     const textFields = ['name', 'customerId', 'venue', 'city', 'functions', 'brand', 'shootType', 'productType', 'studioLocation', 'driveLink', 'creativeTeam', 'modelsInfo', 'garmentsInfo', 'notes'];
@@ -118,27 +130,55 @@ export async function saveProject(input: any, id?: string) {
       if (input[field] !== undefined) data[field] = dateValue(input[field], field);
     }
     for (const field of ['baseBudget', 'studioAmount']) {
-      if (input[field] !== undefined) data[field] = nonNegativeMoney(input[field], field);
+      if (input[field] !== undefined) data[field] = money(input[field] === '' ? 0 : input[field] ?? 0, field);
     }
     if (input.quantity !== undefined || input.garmentCount !== undefined) {
       data.quantity = Number(input.quantity ?? input.garmentCount);
       if (!Number.isInteger(data.quantity) || data.quantity < 0) throw ApiError.badRequest('Quantity must be a non-negative integer');
     }
-    const billing = resolveProjectBilling(input, existing || undefined);
-    data.budget = billing.budget;
-    data.applyGst = billing.applyGst;
+    const previous = existing && projectBilling(existing);
+    const billing = resolveProjectBilling(input, existing);
+    const billingChanged = !previous || paise(previous.contractAmount) !== paise(billing.budget) || previous.applyGst !== billing.applyGst;
+    if (billingChanged && existing?.contracts.length > 1) {
+      throw ApiError.badRequest('Multiple contracts are linked. Edit the agreement directly.');
+    }
+    if (previous && paise(billing.budget) < paise(previous.contractAmount)) {
+      const payments = await tx.payment.findMany({
+        where: { OR: [{ projectId: id }, { projectId: null, contract: { projectId: id } }] },
+      });
+      if (paise(billing.budget) < receivedPaise(payments)) {
+        throw ApiError.badRequest('Record the refund before reducing the agreed price below the amount received');
+      }
+    }
+    if (billingChanged || input.contractSubtotal !== undefined || input.applyGst !== undefined) {
+      data.budget = billing.budget;
+      data.applyGst = billing.applyGst;
+    }
     const project = existing
       ? await tx.project.update({ where: { id }, data })
       : await tx.project.create({ data: { ...data, projectNumber: await generateProjectNumber(isFashion, tx), projectType: isFashion ? 'FASHION' : 'WEDDING', startDate: data.startDate ?? data.shootDate ?? new Date() } });
 
-    const billingChanged = !existing || ['budget', 'contractAmount', 'contractSubtotal', 'applyGst'].some(key => input[key] !== undefined);
-    let contract = await tx.contract.findFirst({ where: { projectId: project.id, status: { not: 'CANCELLED' } }, orderBy: { createdAt: 'asc' } });
+    let contract = existing?.contracts[0];
     const pkg = !existing && input.packageId ? await tx.package.findUnique({ where: { id: input.packageId }, include: { services: true } }) : null;
+    if (!existing && input.packageId && !pkg) throw ApiError.badRequest('Package not found');
     if (billingChanged && (contract || billing.budget > 0)) {
       const amounts = { subtotal: billing.contractSubtotal, tax: billing.taxAmount, discount: 0, finalAmount: billing.budget };
       if (contract) {
+        if (billing.applyGst || previous?.applyGst) {
+          if (paise(contract.discount)) throw ApiError.badRequest('Update the discounted contract directly');
+        } else {
+          // Preserve manual discounts and taxes when the user changes the gross price.
+          amounts.discount = Number(contract.discount);
+          amounts.tax = Number(contract.tax);
+          amounts.subtotal = rupees(paise(billing.budget) + paise(contract.discount) - paise(contract.tax));
+          if (amounts.subtotal < 0) throw ApiError.badRequest('Review the contract tax before lowering the price');
+        }
+        // Only matching draft invoices follow the quote. Preserve issued and partial invoices.
+        await tx.invoice.updateMany({
+          where: { contractId: contract.id, status: 'DRAFT', subtotal: contract.subtotal, tax: contract.tax, discount: contract.discount, total: contract.finalAmount },
+          data: { subtotal: amounts.subtotal, tax: amounts.tax, discount: amounts.discount, total: amounts.finalAmount },
+        });
         contract = await tx.contract.update({ where: { id: contract.id }, data: amounts });
-        await tx.invoice.updateMany({ where: { contractId: contract.id, status: { not: 'CANCELLED' } }, data: { subtotal: amounts.subtotal, tax: amounts.tax, discount: 0, total: amounts.finalAmount } });
       } else {
         contract = await tx.contract.create({ data: {
           ...amounts, contractNumber: await generateContractNumber(tx), customerId: project.customerId, projectId: project.id,
@@ -146,11 +186,18 @@ export async function saveProject(input: any, id?: string) {
           termsAndConditions: `Service agreement for ${project.name} (${project.projectType})`,
         } });
         if (pkg?.services.length) {
-          let allocated = 0;
+          const subtotal = paise(amounts.subtotal);
           for (const [index, service] of pkg.services.entries()) {
-            const totalPrice = index === pkg.services.length - 1 ? money(amounts.subtotal - allocated) : money(amounts.subtotal / pkg.services.length);
-            allocated += totalPrice;
-            await tx.contractItem.create({ data: { contractId: contract.id, serviceName: service.serviceName, description: service.description, quantity: service.quantity || 1, unitPrice: money(totalPrice / (service.quantity || 1)), totalPrice } });
+            // Split non-divisible package shares into two prices one paise apart.
+            const share = Math.floor(subtotal / pkg.services.length) + Number(index < subtotal % pkg.services.length);
+            const quantity = Math.max(1, service.quantity || 1);
+            const unit = Math.floor(share / quantity);
+            const extra = share % quantity;
+            const line = (count: number, price: number) => ({
+              contractId: contract.id, serviceName: service.serviceName, description: service.description,
+              quantity: count, unitPrice: rupees(price), totalPrice: rupees(price * count),
+            });
+            await tx.contractItem.createMany({ data: [line(quantity - extra, unit), ...(extra ? [line(extra, unit + 1)] : [])] });
             if (!isFashion && !input.weddingDetails) {
               const name = service.serviceName.toUpperCase();
               const type = /CINEMAT|FILM/.test(name) ? 'CINEMATIC_FILM' : /TEASER|TRAILER/.test(name) ? 'TEASER' : /FULL|CEREMONY/.test(name) ? 'FULL_WEDDING_VIDEO' : /HIGHLIGHT/.test(name) ? 'HIGHLIGHT_VIDEO' : /ALBUM|PHOTOBOOK/.test(name) ? 'ALBUM' : /RAW/.test(name) ? 'RAW_PHOTOS' : 'EDITED_PHOTOS';
@@ -162,13 +209,13 @@ export async function saveProject(input: any, id?: string) {
     }
 
     if (isFashion && (Array.isArray(input.modelAssignments) || !existing)) {
-      const models = input.modelAssignments ?? (await tx.fashionClientModel.findMany({ where: { clientId: project.customerId } })).map(m => ({ ...m, modelRate: m.defaultRate }));
+      const models = input.modelAssignments ?? (await tx.fashionClientModel.findMany({ where: { clientId: project.customerId } })).map(m => ({ ...m, modelRate: Number(m.defaultRate) }));
       if (new Set(models.map((m: any) => m.modelId)).size !== models.length) throw ApiError.badRequest('Each model can only be assigned once');
       const ids = models.map((m: any) => m.modelId);
       await tx.fashionProjectModel.deleteMany({ where: { projectId: project.id, modelId: { notIn: ids } } });
       for (const model of models) {
         const assigned = await tx.fashionProjectModel.findFirst({ where: { projectId: project.id, modelId: model.modelId } });
-        const values = { clientId: project.customerId, modelRate: nonNegativeMoney(model.modelRate, 'Model rate'), notes: model.notes || null };
+        const values = { clientId: project.customerId, modelRate: money(model.modelRate ?? 0, 'Model rate'), notes: model.notes || null };
         if (assigned) await tx.fashionProjectModel.update({ where: { id: assigned.id }, data: values });
         else await tx.fashionProjectModel.create({ data: { ...values, projectId: project.id, modelId: model.modelId } });
       }
@@ -177,13 +224,24 @@ export async function saveProject(input: any, id?: string) {
       if (isFashion) throw ApiError.badRequest('Wedding details require a wedding project');
       await saveWeddingDetails(tx, project, input.weddingDetails);
     }
-    const advance = nonNegativeMoney(input.advanceAmount ?? input.advance ?? 0, 'Advance');
+    const advance = money(input.advanceAmount ?? input.advance ?? 0, 'Advance');
     if (advance > 0) {
-      const paid = receivedAmount(await tx.payment.findMany({ where: { projectId: project.id } }));
-      if (money(paid + advance) > billing.budget) throw ApiError.badRequest('Advance exceeds the remaining project balance');
-      await tx.payment.create({ data: { projectId: project.id, contractId: contract?.id, customerId: project.customerId, domain: isFashion ? 'FASHION' : 'WEDDING', amount: advance, paymentMethod: input.paymentMethod || 'UPI', paymentType: 'ADVANCE', paymentStatus: 'ADVANCE', paymentDate: new Date(), notes: input.advanceNotes || 'Advance received on project booking' } });
+      if (project.status === 'CANCELLED') throw ApiError.badRequest('Cannot collect against a cancelled booking');
+      const account = await tx.customer.findUniqueOrThrow({ where: { id: project.customerId }, select: accountSelect });
+      const group = accountBalance(account, project.projectType).byDomain[0];
+      const contracts = new Set(account.contracts.filter(c => c.projectId === project.id).map(c => c.id));
+      const paid = receivedPaise(group.payments.filter(p => p.projectId === project.id || (!p.projectId && contracts.has(p.contractId))));
+      if (paise(advance) > Math.min(paise(billing.budget) - paid, group.due)) {
+        throw ApiError.badRequest('Advance exceeds the remaining balance');
+      }
+      await tx.payment.create({ data: {
+        projectId: project.id, contractId: existing?.contracts.length > 1 ? null : contract?.id,
+        customerId: project.customerId, domain: project.projectType, amount: advance,
+        paymentMethod: input.paymentMethod || 'UPI', paymentType: 'ADVANCE', paymentStatus: 'ADVANCE',
+        paymentDate: new Date(businessDate()), notes: input.advanceNotes || 'Advance received on project booking',
+      } });
     }
     const saved = await tx.project.findUniqueOrThrow({ where: { id: project.id }, include: projectInclude });
-    return { ...saved, ...projectFinancials(saved) };
-  }, { maxWait: 10000, timeout: 30000 });
+    return withTotals(saved);
+  }, { maxWait: 10000, timeout: 30000, isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
 }

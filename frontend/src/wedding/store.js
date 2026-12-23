@@ -1,5 +1,7 @@
+import { businessDate, moneySum, receiptAmount } from '../lib/finance';
 import { create } from 'zustand';
 import {
+  allPages,
   customerApi,
   projectApi,
   leadApi,
@@ -55,7 +57,8 @@ const mapDbCustomerToClient = (c) => {
 
 const mapDbProjectToProject = (p, existing) => {
   const paymentsList = p.payments || [];
-  const amountPaid = p.totalPaid != null ? Number(p.totalPaid) : paymentsList.reduce((sum, pay) => pay.paymentStatus === 'PENDING' ? sum : sum + (pay.paymentType === 'REFUND' ? -1 : 1) * Number(pay.amount || 0), 0);
+  const amountPaid = p.totalPaid != null ? Number(p.totalPaid) :
+    moneySum(paymentsList.filter(pay => pay.paymentStatus == null || ['ADVANCE', 'DONE'].includes(pay.paymentStatus)), receiptAmount);
 
   const deliverables = Array.isArray(p.deliverables)
     ? p.deliverables.map((d) => {
@@ -106,7 +109,7 @@ const mapDbProjectToProject = (p, existing) => {
     clientEmail: p.customer?.email || '',
     brideName: mapDbCustomerToClient(p.customer || {}).brideName,
     groomName: mapDbCustomerToClient(p.customer || {}).groomName,
-    totalBudget: Number(p.budget || p.contractAmount || 0),
+    totalBudget: Number(p.contractAmount ?? p.budget ?? 0),
     amountPaid,
     status: p.status || 'PLANNING',
     weddingDate: p.weddingDate ? String(p.weddingDate).slice(0, 10) : (p.startDate ? String(p.startDate).slice(0, 10) : ''),
@@ -136,7 +139,7 @@ const mapDbPaymentToPayment = (pay) => ({
   projectId: pay.projectId,
   customerId: pay.customerId,
   contractId: pay.contractId,
-  amount: Number(pay.amount),
+  amount: pay.paymentStatus === 'PENDING' ? 0 : receiptAmount(pay),
   method: pay.paymentMethod === 'BANK_TRANSFER' ? 'Bank' : pay.paymentMethod === 'UPI' ? 'UPI' : pay.paymentMethod === 'CASH' ? 'Cash' : pay.paymentMethod || 'UPI',
   date: pay.paymentDate ? String(pay.paymentDate).slice(0, 10) : (pay.createdAt ? String(pay.createdAt).slice(0, 10) : today),
   description: pay.notes || pay.paymentType || 'Payment',
@@ -175,15 +178,15 @@ export const useStore = create((set, get) => ({
     try {
       set({ isSyncing: true });
       const [customersRes, projectsRes, leadsRes, paymentsRes, teamRes] = await Promise.all([
-        customerApi.getAll({ clientType: 'WEDDING', limit: 250 }),
+        allPages(customerApi.getAll, { clientType: 'WEDDING' }),
         projectApi.getAll({ type: 'WEDDING', projectType: 'WEDDING', limit: 250 }),
         leadApi.getAll({ clientType: 'WEDDING', limit: 250 }),
-        paymentApi.getAll({ domain: 'WEDDING', limit: 250 }),
+        allPages(paymentApi.getAll, { domain: 'WEDDING' }),
         employeeApi.getAll({ limit: 100 }),
       ]);
 
       // Strictly isolate WEDDING domain only — never mix with Fashion
-      const rawCustomers = (customersRes.data?.data || []).filter(
+      const rawCustomers = customersRes.filter(
         (c) => c.clientType === 'WEDDING'
       );
       const rawProjects = (projectsRes.data?.data || []).filter(
@@ -192,7 +195,7 @@ export const useStore = create((set, get) => ({
       const rawLeads = (leadsRes.data?.data || []).filter(
         (l) => l.clientType === 'WEDDING' || (!l.clientType && l.eventType)
       );
-      const rawPayments = (paymentsRes.data?.data || []).filter(
+      const rawPayments = paymentsRes.filter(
         (pay) => pay.domain === 'WEDDING' || pay.project?.projectType === 'WEDDING'
       );
       const rawTeam = teamRes.data?.data || [];
@@ -472,10 +475,10 @@ export const useStore = create((set, get) => ({
       const payload = {
         customerId,
         projectId: pay.projectId,
-        amount: Number(pay.amount),
+        amount: pay.paymentStatus === 'PENDING' ? 0 : receiptAmount(pay),
         paymentMethod: pay.method === 'UPI' ? 'UPI' : pay.method === 'Bank' ? 'BANK_TRANSFER' : pay.method === 'Cash' ? 'CASH' : 'OTHER',
         paymentType: 'MID_PAYMENT',
-        paymentDate: pay.date || new Date().toISOString(),
+        paymentDate: pay.date || businessDate(),
         reference: pay.reference || undefined,
         notes: pay.description || undefined,
         domain: 'WEDDING',

@@ -1,3 +1,4 @@
+import { accountSelect, agreementLinks, agreementTotals, monthlyReceipts, paymentLinks, projectTotals, receiptFields, summarizeAccounts } from '../lib/finance';
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
 
@@ -10,8 +11,7 @@ export const getStats = asyncHandler(async (req: Request, res: Response) => {
     totalCustomers,
     upcomingEvents,
     activeContracts,
-    allPayments,
-    contracts,
+    accounts,
     pendingDeliverables,
     weddingProjectsCount,
     fashionProjectsCount,
@@ -19,29 +19,14 @@ export const getStats = asyncHandler(async (req: Request, res: Response) => {
     prisma.customer.count(),
     prisma.event.count({ where: { status: 'UPCOMING', startDate: { gte: new Date() } } }),
     prisma.contract.count({ where: { status: { in: ['ACTIVE', 'SIGNED'] } } }),
-    // Fetch all payments with status so we can filter
-    prisma.payment.findMany({ select: { amount: true, domain: true, paymentStatus: true } }),
-    prisma.contract.findMany({
-      where: { status: { in: ['ACTIVE', 'SIGNED'] } },
-      include: { payments: { select: { amount: true } } },
-    }),
+    prisma.customer.findMany({ select: accountSelect }),
     prisma.deliverable.count({ where: { status: { in: ['PENDING', 'IN_PRODUCTION'] } } }),
     prisma.project.count({ where: { projectType: 'WEDDING' } }),
     prisma.project.count({ where: { projectType: 'FASHION' } }),
   ]);
 
-  // Only ADVANCE/DONE payments count as received revenue
-  const isReceived = (ps: string | null | undefined) => !ps || ps === 'ADVANCE' || ps === 'DONE';
-  const receivedPayments = allPayments.filter(p => isReceived(p.paymentStatus));
-
-  const totalRevenue = receivedPayments.reduce((s, p) => s + Number(p.amount), 0);
-  const weddingRevenue = receivedPayments.filter(p => p.domain === 'WEDDING').reduce((s, p) => s + Number(p.amount), 0);
-  const fashionRevenue = receivedPayments.filter(p => p.domain === 'FASHION').reduce((s, p) => s + Number(p.amount), 0);
-
-  const pendingPayments = contracts.reduce((sum, c) => {
-    const paid = c.payments.reduce((s, p) => s + Number(p.amount), 0);
-    return sum + Math.max(0, Number(c.finalAmount) - paid);
-  }, 0);
+  const { totalReceived: totalRevenue, totalPending: pendingPayments,
+    weddingReceived: weddingRevenue, fashionReceived: fashionRevenue, generalReceived: generalRevenue } = summarizeAccounts(accounts);
 
   res.json({
     success: true,
@@ -56,6 +41,7 @@ export const getStats = asyncHandler(async (req: Request, res: Response) => {
       fashionProjects: fashionProjectsCount,
       weddingRevenue,
       fashionRevenue,
+      generalRevenue,
       projectDistribution: {
         wedding: weddingProjectsCount,
         fashion: fashionProjectsCount,
@@ -67,33 +53,9 @@ export const getStats = asyncHandler(async (req: Request, res: Response) => {
 
 export const getRevenue = asyncHandler(async (req: Request, res: Response) => {
   const payments = await prisma.payment.findMany({
-    select: { amount: true, paymentDate: true, domain: true },
-    orderBy: { paymentDate: 'asc' },
+    select: { ...receiptFields, ...paymentLinks, paymentDate: true, domain: true },
   });
-
-  const monthlyRevenue: Record<string, { wedding: number; fashion: number; amount: number }> = {};
-  payments.forEach((p) => {
-    const key = `${p.paymentDate.getFullYear()}-${String(p.paymentDate.getMonth() + 1).padStart(2, '0')}`;
-    if (!monthlyRevenue[key]) {
-      monthlyRevenue[key] = { wedding: 0, fashion: 0, amount: 0 };
-    }
-    const amt = Number(p.amount);
-    monthlyRevenue[key].amount += amt;
-    if (p.domain === 'FASHION') {
-      monthlyRevenue[key].fashion += amt;
-    } else {
-      monthlyRevenue[key].wedding += amt;
-    }
-  });
-
-  const data = Object.entries(monthlyRevenue).map(([month, val]) => ({
-    month,
-    amount: val.amount,
-    wedding: val.wedding,
-    fashion: val.fashion,
-  }));
-
-  res.json({ success: true, data });
+  res.json({ success: true, data: monthlyReceipts(payments) });
 });
 
 export const getRecentProjects = asyncHandler(async (req: Request, res: Response) => {
@@ -102,19 +64,14 @@ export const getRecentProjects = asyncHandler(async (req: Request, res: Response
     take: 10,
     include: {
       customer: { select: { id: true, fullName: true, phone: true } },
-      payments: { select: { amount: true, paymentStatus: true } },
+      payments: { select: receiptFields },
+      contracts: { select: { payments: { where: { projectId: null }, select: receiptFields } } },
     },
   });
 
-  const formatted = projects.map((p) => {
-    const paid = p.payments
-      .filter((pay) => !pay.paymentStatus || pay.paymentStatus === 'ADVANCE' || pay.paymentStatus === 'DONE')
-      .reduce((s, pay) => s + Number(pay.amount), 0);
-    return {
-      ...p,
-      totalPaid: paid,
-      remainingAmount: Math.max(0, Number(p.budget) - paid),
-    };
+  const formatted = projects.map(({ contracts, ...project }) => {
+    const payments = [...project.payments, ...contracts.flatMap(c => c.payments)];
+    return { ...project, payments, ...projectTotals({ ...project, payments }) };
   });
 
   res.json({ success: true, data: formatted });
@@ -145,16 +102,13 @@ export const getPaymentAlerts = asyncHandler(async (req: Request, res: Response)
     include: {
       customer: { select: { id: true, fullName: true, phone: true } },
       event: { select: { id: true, eventName: true, startDate: true } },
-      payments: { select: { amount: true } },
+      project: { select: agreementLinks },
+      payments: { select: receiptFields },
     },
   });
 
   const alerts = contracts
-    .map((c) => {
-      const paid = c.payments.reduce((s, p) => s + Number(p.amount), 0);
-      const remaining = Number(c.finalAmount) - paid;
-      return { ...c, totalPaid: paid, remainingAmount: remaining };
-    })
+    .map(c => ({ ...c, ...agreementTotals(c) }))
     .filter((c) => c.remainingAmount > 0)
     .sort((a, b) => {
       const aDate = a.event?.startDate ? new Date(a.event.startDate).getTime() : Infinity;

@@ -1,3 +1,4 @@
+import { businessDate, inPaise, moneySum, receiptAmount } from '../../lib/finance';
 import { useEffect, useState, useCallback } from 'react';
 import {
   Plus, Search, Shirt, ChevronRight, X, Trash2, Edit2,
@@ -6,7 +7,7 @@ import {
   Building2, ExternalLink, Image as ImageIcon, Users, Settings,
 } from 'lucide-react';
 import {
-  projectApi, customerApi, paymentApi, modelApi,
+  allPages, projectApi, customerApi, paymentApi, modelApi,
   fashionApi, deliverableApi, formatCurrency, formatDate,
 } from '../../services/api';
 import { useAutoSync } from '../../hooks/useAutoSync';
@@ -162,11 +163,11 @@ export default function FashionProjectsPage() {
     try {
       const [projRes, custRes, modsRes] = await Promise.all([
         projectApi.getAll({ type: 'FASHION', search: search || undefined }),
-        customerApi.getAll({ clientType: 'FASHION' }),
+        allPages(customerApi.getAll, { clientType: 'FASHION' }),
         modelApi.getAll(),
       ]);
       setProjects((projRes.data.data || []).filter((p: any) => p.projectType === 'FASHION'));
-      setCustomers(custRes.data.data || []);
+      setCustomers(custRes);
       setAllModels(modsRes.data.data || []);
     } catch {
       // Silent fail on auto-sync
@@ -247,8 +248,7 @@ export default function FashionProjectsPage() {
     setModalModelAssignments([]);
     if (customers.length === 0) {
       try {
-        const { data } = await customerApi.getAll({ clientType: 'FASHION' });
-        setCustomers(data.data || []);
+        setCustomers(await allPages(customerApi.getAll, { clientType: 'FASHION' }));
       } catch {}
     }
     if (allModels.length === 0) {
@@ -260,7 +260,12 @@ export default function FashionProjectsPage() {
     setIsProjectModalOpen(true);
   };
 
+  const gstContract = (p: any) => p?.contracts?.find((c: any) => c.status !== 'CANCELLED' &&
+    Number(c.tax) > 0 && Number(c.discount) === 0 && inPaise(c.tax) === Math.round(inPaise(c.subtotal) * 18 / 100) &&
+    inPaise(c.subtotal) + inPaise(c.tax) === inPaise(p.budget));
+
   const openEditModal = async (p: any) => {
+    const taxed = gstContract(p);
     const foundCust = customers.find((c) => c.id === p.customerId) || p.customer;
     setSelectedClientData(foundCust || null);
 
@@ -270,10 +275,10 @@ export default function FashionProjectsPage() {
       customerId: p.customerId || '',
       brand: p.brand || foundCust?.companyName || '',
       status: p.status || 'PLANNING',
-      budget: String(p.contractSubtotal ?? (p.applyGst ? Math.round(Number(p.budget) / 1.18 * 100) / 100 : Number(p.budget) || 0)),
+      budget: String(p.contractSubtotal ?? taxed?.subtotal ?? p.contractAmount ?? p.budget ?? 0),
       baseBudget: p.baseBudget ? String(p.baseBudget) : '',
       studioAmount: p.studioAmount ? String(p.studioAmount) : (p.baseBudget ? String(p.baseBudget) : ''),
-      applyGst: !!p.applyGst,
+      applyGst: p.applyGst ?? !!taxed,
       advanceAmount: '',
       quantity: p.quantity != null ? String(p.quantity) : '',
       productType: p.productType || '',
@@ -304,8 +309,7 @@ export default function FashionProjectsPage() {
 
     if (customers.length === 0) {
       try {
-        const { data } = await customerApi.getAll({ clientType: 'FASHION' });
-        setCustomers(data.data || []);
+        setCustomers(await allPages(customerApi.getAll, { clientType: 'FASHION' }));
       } catch {}
     }
     if (allModels.length === 0) {
@@ -456,11 +460,12 @@ export default function FashionProjectsPage() {
         name: finalName,
         projectType: 'FASHION',
         contractSubtotal: Number(projectForm.budget) || 0,
-        budget: projectForm.applyGst ? budgetWithGst : budgetBaseForGst,
+        budget: budgetBaseForGst,
         baseBudget: Number(projectForm.baseBudget) || resolvedStudioAmount || 0,
         studioAmount: resolvedStudioAmount,
         quantity: projectForm.quantity !== '' ? parseInt(String(projectForm.quantity), 10) || 0 : 0,
-        advanceAmount: Number((projectForm as any).advanceAmount) || 0,
+        advanceAmount: editingProject ? 0 : Number(projectForm.advanceAmount) || 0,
+        removeGst: !!gstContract(editingProject) && !projectForm.applyGst,
         shootDate: projectForm.shootDate || null,
         clothInDate: projectForm.clothInDate || null,
         clothOutDate: projectForm.clothOutDate || null,
@@ -618,9 +623,9 @@ export default function FashionProjectsPage() {
         domain: 'FASHION',
         amount: Number(payForm.amount),
         paymentMethod: payForm.paymentMethod,
-        paymentType: 'ADVANCE',
+        paymentType: payForm.paymentStatus === 'DONE' ? 'INSTALLMENT' : 'ADVANCE',
         paymentStatus: payForm.paymentStatus,
-        paymentDate: new Date().toISOString().split('T')[0],
+        paymentDate: businessDate(),
         notes: payForm.notes,
       });
       toast.success('Payment recorded');
@@ -650,7 +655,7 @@ export default function FashionProjectsPage() {
         paymentMethod: quickAdvanceMethod,
         paymentType: 'ADVANCE',
         paymentStatus: 'ADVANCE',
-        paymentDate: new Date().toISOString().split('T')[0],
+        paymentDate: businessDate(),
         notes: 'Advance payment recorded',
       });
       toast.success(`Advance payment of ${formatCurrency(amt)} recorded`);
@@ -728,21 +733,12 @@ export default function FashionProjectsPage() {
   }, [searchParams]);
 
   // ─── Modal Calculations ───────────────────────────────────────────────────────
-  const modalTotalModelCost = modalModelAssignments.reduce((s, a) => s + (Number(a.modelRate) || 0), 0);
-
-  const gstRate = 0.18;
+  const modalTotalModelCost = moneySum(modalModelAssignments, a => a.modelRate || 0);
   const budgetBaseForGst = Number(projectForm.budget) || 0;
-  const gstAmount = Math.round((budgetBaseForGst * gstRate + Number.EPSILON) * 100) / 100;
-  const budgetWithGst = budgetBaseForGst + gstAmount;
-
-  // The server returns the client bill including GST; production costs stay internal.
-  const effectiveTarget = selectedProject
-    ? Number(selectedProject.contractAmount ?? selectedProject.budget ?? 0)
-    : 0;
-
-  const effectivePending = selectedProject
-    ? Math.max(0, effectiveTarget - (Number(selectedProject.totalPaid) || 0))
-    : 0;
+  const gstAmount = Math.round(inPaise(budgetBaseForGst) * 18 / 100) / 100;
+  const budgetWithGst = (inPaise(budgetBaseForGst) + inPaise(gstAmount)) / 100;
+  const effectiveTarget = Number(selectedProject?.contractAmount ?? selectedProject?.budget ?? 0);
+  const effectivePending = Number(selectedProject?.remainingAmount ?? 0);
 
   // ─── Render ───────────────────────────────────────────────────────────────────
   return (
@@ -794,9 +790,8 @@ export default function FashionProjectsPage() {
             <div className="divide-y divide-gray-50">
               {projects.map((p) => {
                 const paid = Number(p.totalPaid) || 0;
-                // Client bill includes GST and excludes internal production costs.
-                const effectiveBgt = Number(p.contractAmount ?? p.budget ?? 0);
-                const pending = Math.max(0, effectiveBgt - paid);
+                const effectiveBgt = Number(p.contractAmount ?? p.budget);
+                const pending = Number(p.remainingAmount);
                 const pct = effectiveBgt > 0 ? Math.min(100, Math.round((paid / effectiveBgt) * 100)) : 0;
                 const isSelected = selectedProject?.id === p.id;
                 return (
@@ -1056,7 +1051,7 @@ export default function FashionProjectsPage() {
                   </div>
                   <div className="text-center p-3 rounded-xl bg-indigo-50 border border-indigo-100">
                     <p className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider">Total Budget</p>
-                    <p className="text-base font-bold text-indigo-700 mt-1">{formatCurrency(((Number(selectedProject.baseBudget) || Number(selectedProject.studioAmount) || 0) + (selectedProject.totalModelCost || 0)))}</p>
+                    <p className="text-base font-bold text-indigo-700 mt-1">{formatCurrency(selectedProject.totalBudget)}</p>
                     <p className="text-[10px] text-indigo-400">Base + Models</p>
                   </div>
                   <div className="text-center p-3 rounded-xl" style={{ background: 'var(--color-bg-secondary)' }}>
@@ -1108,7 +1103,7 @@ export default function FashionProjectsPage() {
                       <span className="absolute left-2.5 top-2 text-xs text-gray-400 font-medium">₹</span>
                       <input
                         type="number"
-                        min={1}
+                        min="0.01" step="0.01"
                         value={quickAdvanceAmount}
                         onChange={(e) => setQuickAdvanceAmount(e.target.value)}
                         placeholder="Enter advance received..."
@@ -1158,7 +1153,7 @@ export default function FashionProjectsPage() {
                             <span className="text-gray-600">{pay.paymentMethod?.replace(/_/g, ' ')}</span>
                             <span className="text-gray-400">{formatDate(pay.paymentDate)}</span>
                           </div>
-                          <span className="font-bold text-gray-900">{formatCurrency(pay.amount)}</span>
+                          <span className="font-bold text-gray-900">{formatCurrency(receiptAmount(pay))}</span>
                         </div>
                       );
                     })}
@@ -1362,7 +1357,7 @@ export default function FashionProjectsPage() {
                           {allModels.map(m => <option key={m.id} value={m.id}>{m.name} {m.gender ? `(${m.gender})` : ''}</option>)}
                         </select>
                         <input
-                          type="number" min={0} value={a.modelRate}
+                          type="number" min={0} step="0.01" value={a.modelRate}
                           onChange={(e) => updateModelAssignment(idx, 'modelRate', parseFloat(e.target.value) || 0)}
                           placeholder="e.g. 15000"
                           className="px-2 py-1.5 text-xs border border-gray-200 rounded-lg outline-none focus:border-purple-400"
@@ -1654,7 +1649,7 @@ export default function FashionProjectsPage() {
                           <div className="relative">
                             <span className="absolute left-2.5 top-2 text-xs text-gray-400">₹</span>
                             <input
-                              type="number" min={0}
+                              type="number" min={0} step="0.01"
                               value={a.modelRate}
                               onChange={(e) => updateModalModelRate(idx, e.target.value)}
                               placeholder="e.g. 15000"
@@ -1879,7 +1874,7 @@ export default function FashionProjectsPage() {
                 <input
                   type="number"
                   min={0}
-                  step="any"
+                  step="0.01"
                   value={projectForm.budget}
                   onKeyDown={(e) => {
                     if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
@@ -1934,7 +1929,7 @@ export default function FashionProjectsPage() {
                 <input
                   type="number"
                   min={0}
-                  step="any"
+                  step="0.01"
                   value={projectForm.studioAmount}
                   onKeyDown={(e) => {
                     if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
@@ -1958,15 +1953,16 @@ export default function FashionProjectsPage() {
             {/* Advance Received */}
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-gray-700 mb-1">
-                Advance Received (₹) <span className="text-gray-400 font-normal">— upfront payment</span>
+                {editingProject ? 'Already received (edit in Payments)' : 'Advance received (₹)'}
               </label>
               <div className="relative">
                 <IndianRupee className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
                 <input
                   type="number"
                   min={0}
-                  step="any"
-                  value={(projectForm as any).advanceAmount || ''}
+                  step="0.01"
+                  readOnly={!!editingProject}
+                  value={editingProject ? editingProject.totalPaid : projectForm.advanceAmount || ''}
                   onKeyDown={(e) => {
                     if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
                   }}
@@ -1983,8 +1979,8 @@ export default function FashionProjectsPage() {
               {(() => {
                 const effectiveTarget = projectForm.applyGst ? budgetWithGst : budgetBaseForGst;
                 if (effectiveTarget <= 0) return null;
-                const alreadyPaid = editingProject ? Number(editingProject.totalPaid) || 0 : 0;
-                const modalPending = Math.max(0, effectiveTarget - alreadyPaid - Number(projectForm.advanceAmount || 0));
+                const paid = editingProject ? editingProject.totalPaid : projectForm.advanceAmount;
+                const modalPending = projectForm.status === 'CANCELLED' ? 0 : Math.max(0, inPaise(effectiveTarget) - inPaise(paid)) / 100;
                 return (
                   <p className="text-[10px] text-gray-500 mt-1 flex justify-between">
                     <span>Pending Balance (Left Money):</span>
@@ -2053,7 +2049,7 @@ export default function FashionProjectsPage() {
             <div className="col-span-2">
               <label className="block text-xs font-medium text-gray-700 mb-1">Amount (₹) *</label>
               <input
-                type="number" required min={1} value={payForm.amount}
+                type="number" required min="0.01" step="0.01" value={payForm.amount}
                 onChange={(e) => setPayForm({ ...payForm, amount: e.target.value })}
                 placeholder="e.g. 25000"
                 className="w-full px-3 py-2 text-xs border border-gray-200 rounded-lg outline-none focus:border-[#C59B27]"

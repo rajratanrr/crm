@@ -1,65 +1,62 @@
 import { ApiError } from './ApiError';
+import { money, paise, rupees, projectPrice, projectTotals } from '../lib/finance';
 
-export const money = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+type Amount = Parameters<typeof paise>[0];
+type Agreement = { status: string; subtotal: Amount; tax: Amount; discount: Amount; finalAmount: Amount };
+type Project = Parameters<typeof projectPrice>[0] & {
+  projectType?: string;
+  contracts?: Agreement[];
+};
 
-export function nonNegativeMoney(value: unknown, name: string): number {
-  const amount = Number(value);
-  if (!Number.isFinite(amount) || amount < 0 || amount > 9999999999.99) {
-    throw ApiError.badRequest(`${name} must be a valid non-negative amount`);
-  }
-  return money(amount);
+export function hasStandardGst(contract: Agreement) {
+  const tax = paise(contract.tax);
+  return contract.status !== 'CANCELLED' && tax > 0 && !paise(contract.discount) &&
+    tax === Math.round(paise(contract.subtotal) * 18 / 100) &&
+    paise(contract.subtotal) + tax === paise(contract.finalAmount);
 }
 
-// budget is always the full client bill (including GST), never production/model cost.
-export function projectBilling(project: { budget: unknown; applyGst?: boolean }) {
-  const contractAmount = money(Number(project.budget) || 0);
-  const contractSubtotal = project.applyGst ? money(contractAmount / 1.18) : contractAmount;
-  return { contractAmount, contractSubtotal, taxAmount: money(contractAmount - contractSubtotal) };
+// Older versions kept the GST breakdown only on the agreement. Require an exact match.
+export function projectBilling(project: Project) {
+  const gross = projectPrice(project);
+  const applyGst = project.applyGst ?? (project.projectType === 'FASHION' &&
+    !!project.contracts?.some(c => hasStandardGst(c) && paise(c.finalAmount) === gross));
+  const subtotal = applyGst ? Math.round(gross * 100 / 118) : gross;
+  return { applyGst, contractAmount: rupees(gross), contractSubtotal: rupees(subtotal), taxAmount: rupees(gross - subtotal) };
 }
 
-export function resolveProjectBilling(input: any, existing?: { budget: unknown; applyGst?: boolean }) {
+export function resolveProjectBilling(input: any, existing?: Project) {
   if (input.applyGst !== undefined && typeof input.applyGst !== 'boolean') {
     throw ApiError.badRequest('applyGst must be a boolean');
   }
-  const applyGst = input.applyGst ?? existing?.applyGst ?? false;
+  const previous = existing ? projectBilling(existing) : undefined;
+  const applyGst = input.applyGst ?? (input.removeGst === true ? false : previous?.applyGst ?? false);
+  // The deployed fashion form sends a pre-tax budget with applyGst. The combined
+  // project editor sends a gross budget without the flag.
+  const quoted = input.contractSubtotal ?? (input.applyGst === true && input.contractAmount === undefined ? input.budget : undefined);
   let budget: number;
-  if (input.contractSubtotal !== undefined) {
-    const subtotal = nonNegativeMoney(input.contractSubtotal, 'Shoot amount');
-    budget = nonNegativeMoney(subtotal + (applyGst ? money(subtotal * 0.18) : 0), 'Total amount');
+  if (quoted !== undefined) {
+    const subtotal = paise(money(quoted, 'Shoot amount'));
+    budget = money(rupees(subtotal + (applyGst ? Math.round(subtotal * 18 / 100) : 0)), 'Total amount');
   } else if (input.budget !== undefined || input.contractAmount !== undefined) {
-    // Older clients send the final amount in budget/contractAmount.
-    budget = nonNegativeMoney(input.contractAmount ?? input.budget, 'Contract amount');
-  } else if (existing && applyGst !== existing.applyGst) {
-    const subtotal = projectBilling(existing).contractSubtotal;
-    budget = nonNegativeMoney(subtotal + (applyGst ? money(subtotal * 0.18) : 0), 'Total amount');
+    budget = money(input.contractAmount ?? input.budget, 'Contract amount');
+  } else if (previous && applyGst !== previous.applyGst) {
+    const subtotal = paise(previous.contractSubtotal);
+    budget = money(rupees(subtotal + (applyGst ? Math.round(subtotal * 18 / 100) : 0)), 'Total amount');
   } else {
-    budget = Number(existing?.budget) || 0;
+    budget = previous?.contractAmount ?? 0;
   }
-  return { budget, applyGst, ...projectBilling({ budget, applyGst }) };
+  return { budget, ...projectBilling({ budget, applyGst }) };
 }
 
-export function receivedAmount(payments: { amount: unknown; paymentStatus?: string | null; paymentType?: string }[]) {
-  return money(payments.reduce((sum, payment) => {
-    if (payment.paymentStatus === 'PENDING') return sum;
-    return sum + (payment.paymentType === 'REFUND' ? -1 : 1) * Number(payment.amount || 0);
-  }, 0));
+export function projectFinancials(project: Parameters<typeof projectTotals>[0] & Project) {
+  return { ...projectTotals(project), ...projectBilling(project) };
 }
 
-export function projectFinancials(project: any) {
-  const billing = projectBilling(project);
-  const baseBudget = Number(project.baseBudget ?? project.studioAmount) || 0;
-  const totalModelCost = money((project.modelAssignments || []).reduce((sum: number, model: any) => sum + Number(model.modelRate), 0));
-  const totalReceived = receivedAmount(project.payments || []);
-  const pendingAmount = money(Math.max(0, billing.contractAmount - totalReceived));
-  return {
-    ...billing,
-    rawContractAmount: billing.contractAmount,
-    baseBudget,
-    totalModelCost,
-    totalBudget: money(baseBudget + totalModelCost),
-    totalReceived,
-    totalPaid: totalReceived,
-    pendingAmount,
-    remainingAmount: pendingAmount,
-  };
+// Include legacy payments linked only through the contract exactly once.
+export const legacyPayments = { where: { projectId: null } } as const;
+
+type TotalsInput = Parameters<typeof projectTotals>[0];
+export function withTotals<T extends TotalsInput & { contracts: (Agreement & { payments: TotalsInput['payments'] })[] }>(project: T) {
+  const payments = [...project.payments, ...project.contracts.flatMap(c => c.payments)];
+  return { ...project, payments, ...projectFinancials({ ...project, payments }) };
 }

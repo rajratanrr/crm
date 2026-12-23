@@ -312,7 +312,7 @@ model Project {
   status        ProjectStatus  @default(PLANNING)
   customerId     String
   budget         Decimal        @default(0) @db.Decimal(12, 2)   // = contractAmount (client-facing)
-  applyGst       Boolean        @default(false)
+  applyGst       Boolean?       @default(false) // null on older bookings that predate explicit quotes
   baseBudget     Decimal        @default(0) @db.Decimal(12, 2)   // internal production budget
   startDate      DateTime?      @db.Date
   endDate        DateTime?      @db.Date

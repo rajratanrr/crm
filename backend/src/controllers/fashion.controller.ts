@@ -1,3 +1,4 @@
+import { accountBalance, accountFields, money, paise, projectPrice, rupees, sumMoney } from '../lib/finance';
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler';
@@ -49,9 +50,9 @@ export const getModels = asyncHandler(async (req: Request, res: Response) => {
 
   const enriched = models.map((m) => {
     const totalShoots = m.projectAssignments.length;
-    const totalEarned = m.projectAssignments.reduce((sum, a) => sum + Number(a.modelRate || 0), 0);
-    const totalPaid = m.payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    const pendingBalance = totalEarned - totalPaid;
+    const totalEarned = sumMoney(m.projectAssignments, a => a.modelRate);
+    const totalPaid = sumMoney(m.payments, p => p.amount);
+    const pendingBalance = rupees(paise(totalEarned) - paise(totalPaid));
     const { projectAssignments, payments, ...rest } = m;
     return {
       ...rest,
@@ -105,9 +106,9 @@ export const getModel = asyncHandler(async (req: Request, res: Response) => {
   if (!model) throw new ApiError(404, 'Model not found');
 
   const totalShoots = model.projectAssignments.length;
-  const totalEarned = model.projectAssignments.reduce((sum, a) => sum + Number(a.modelRate || 0), 0);
-  const totalPaid = model.payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-  const pendingBalance = totalEarned - totalPaid;
+  const totalEarned = sumMoney(model.projectAssignments, a => a.modelRate);
+  const totalPaid = sumMoney(model.payments, p => p.amount);
+  const pendingBalance = rupees(paise(totalEarned) - paise(totalPaid));
 
   res.json({
     success: true,
@@ -227,7 +228,7 @@ export const createModelPayment = asyncHandler(async (req: Request, res: Respons
   const payment = await prisma.modelPayment.create({
     data: {
       modelId: id,
-      amount: Number(amount),
+      amount: money(amount, 'Payout', true),
       paymentDate: paymentDate ? new Date(paymentDate) : new Date(),
       paymentMethod: paymentMethod || 'UPI',
       reference: reference || null,
@@ -453,13 +454,16 @@ export const deleteProjectModel = asyncHandler(async (req: Request, res: Respons
 export const getClientFinancialSummary = asyncHandler(async (req: Request, res: Response) => {
   const clientId = req.params.clientId || req.params.id;
 
-  const [projects, payments, modelAssignments, garments, clientModels] = await Promise.all([
+  const [projects, client, modelAssignments, garments, clientModels] = await Promise.all([
     prisma.project.findMany({
       where: { customerId: clientId, projectType: 'FASHION' },
       select: {
         id: true,
         name: true,
+        projectType: true,
+        customerId: true,
         budget: true,
+        applyGst: true,
         baseBudget: true,
         studioAmount: true,
         brand: true,
@@ -474,9 +478,9 @@ export const getClientFinancialSummary = asyncHandler(async (req: Request, res: 
         projectNumber: true,
       },
     }),
-    prisma.payment.findMany({
-      where: { customerId: clientId, domain: 'FASHION' },
-      select: { id: true, amount: true, paymentStatus: true, paymentDate: true, paymentMethod: true, projectId: true, notes: true },
+    prisma.customer.findUnique({
+      where: { id: clientId },
+      select: { clientType: true, ...accountFields, payments: true },
     }),
     prisma.fashionProjectModel.findMany({
       where: { clientId },
@@ -498,21 +502,17 @@ export const getClientFinancialSummary = asyncHandler(async (req: Request, res: 
     }),
   ]);
 
-  const projectIds = new Set(projects.map(p => p.id));
-  const projectPayments = payments.filter(pay => pay.projectId && projectIds.has(pay.projectId));
-
-  const totalContractValue = projects.reduce((s, p) => s + Number(p.budget), 0);
-  const totalReceived = projectPayments
-    .filter(p => !p.paymentStatus || p.paymentStatus === 'ADVANCE' || p.paymentStatus === 'DONE')
-    .reduce((s, p) => s + Number(p.amount), 0);
-  const totalPending = Math.max(0, totalContractValue - totalReceived);
+  if (!client) throw ApiError.notFound('Client not found');
+  const { totalContractValue, totalPaid: totalReceived, remainingAmount: totalPending, byDomain } =
+    accountBalance(client, 'FASHION');
+  const projectPayments = byDomain[0].payments;
   const totalGarments = garments.reduce((s, g) => s + g.quantity, 0);
 
   res.json({
     success: true,
     data: {
       clientId,
-      projects,
+      projects: projects.map(p => ({ ...p, contractAmount: rupees(projectPrice(p)) })),
       payments: projectPayments,
       modelAssignments,
       garments,

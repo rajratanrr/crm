@@ -1,16 +1,10 @@
 import { prisma } from "../lib/prisma";
 import { Request, Response } from 'express';
-import { BusinessDomain, PaymentMethod, PaymentType, PaymentStatus } from '@prisma/client';
+import { BusinessDomain, PaymentMethod, PaymentStatus, PaymentType, Prisma } from '@prisma/client';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
-
-// Helper: determine if a payment counts as "received" money
-// ADVANCE and DONE = received. PENDING = not yet received.
-// If paymentStatus is null (legacy records), treat as received (backward compat).
-function isReceived(paymentStatus: PaymentStatus | null | undefined): boolean {
-  if (!paymentStatus) return true; // legacy records without status = treat as received
-  return paymentStatus === 'ADVANCE' || paymentStatus === 'DONE';
-}
+import { accountBalance, accountFields, accountSelect, businessDate, money, paymentDomain, paymentLinks, paise, projectPrice, receiptPaise,
+  receivedPaise, rupees, summarizeAccounts, validDomain } from '../lib/finance';
 
 export const getPayments = asyncHandler(async (req: Request, res: Response) => {
   const { domain, projectId, contractId, customerId, search, page = '1', limit = '50' } = req.query as Record<string, string>;
@@ -18,9 +12,18 @@ export const getPayments = asyncHandler(async (req: Request, res: Response) => {
   const where: any = {};
 
   if (domain && (domain === 'WEDDING' || domain === 'FASHION' || domain === 'GENERAL')) {
-    where.domain = domain as BusinessDomain;
+    where.AND = [{ OR: [
+      ...(domain === 'GENERAL' ? [] : [
+        { project: { projectType: domain } },
+        { projectId: null, contract: { project: { projectType: domain } } },
+      ]),
+      { projectId: null, contract: { projectId: null, customer: { clientType: domain } } },
+      { projectId: null, contractId: null, domain },
+    ] }];
   }
-  if (projectId) where.projectId = projectId;
+  if (projectId) where.AND = [...(where.AND || []), { OR: [
+    { projectId }, { projectId: null, contract: { projectId } },
+  ] }];
   if (contractId) where.contractId = contractId;
   if (customerId) where.customerId = customerId;
 
@@ -39,11 +42,11 @@ export const getPayments = asyncHandler(async (req: Request, res: Response) => {
       where,
       skip,
       take: parseInt(limit),
-      orderBy: { paymentDate: 'desc' },
+      orderBy: [{ paymentDate: 'desc' }, { id: 'desc' }],
       include: {
         customer: { select: { id: true, fullName: true, phone: true } },
         project: { select: { id: true, name: true, projectNumber: true, projectType: true, budget: true } },
-        contract: { select: { id: true, contractNumber: true, finalAmount: true } },
+        contract: { select: { ...paymentLinks.contract.select, id: true, contractNumber: true, finalAmount: true } },
       },
     }),
     prisma.payment.count({ where }),
@@ -51,7 +54,7 @@ export const getPayments = asyncHandler(async (req: Request, res: Response) => {
 
   res.json({
     success: true,
-    data: payments,
+    data: payments.map(p => ({ ...p, domain: paymentDomain(p) })),
     pagination: {
       total,
       page: parseInt(page),
@@ -61,194 +64,58 @@ export const getPayments = asyncHandler(async (req: Request, res: Response) => {
   });
 });
 export const getPaymentsByClient = asyncHandler(async (req: Request, res: Response) => {
-  const { domain, search } = req.query as Record<string, string>;
-  const paymentWhere: any = {};
-  const projectWhere: any = {};
-
-  if (domain && (domain === 'WEDDING' || domain === 'FASHION' || domain === 'GENERAL')) {
-    paymentWhere.domain = domain as BusinessDomain;
-    projectWhere.projectType = domain as any;
-  }
-
-  // Find all payments and projects matching domain filter
-  const [allPayments, allProjects] = await Promise.all([
-    prisma.payment.findMany({
-      where: paymentWhere,
-      orderBy: { paymentDate: 'desc' },
-      include: {
-        customer: { select: { id: true, fullName: true, phone: true, email: true } },
-        project: { select: { id: true, name: true, projectNumber: true, projectType: true, budget: true } },
-        contract: { select: { id: true, contractNumber: true, finalAmount: true } },
-      },
-    }),
-    prisma.project.findMany({
-      where: projectWhere,
-      select: {
-        id: true,
-        name: true,
-        projectNumber: true,
-        projectType: true,
-        budget: true,
-        baseBudget: true,
-        studioAmount: true,
-        customerId: true,
-        customer: { select: { id: true, fullName: true, phone: true, email: true } },
-      },
-    }),
-  ]);
-
-  // Group payments and projects by customerId
-  const customerMap = new Map<string, {
-    customer: any;
-    projects: Map<string, any>;
-    payments: any[];
-  }>();
-
-  // First, add all projects
-  for (const prj of allProjects) {
-    const custId = prj.customerId || 'unassigned';
-    if (!customerMap.has(custId)) {
-      customerMap.set(custId, {
-        customer: prj.customer || { id: custId, fullName: 'Direct Client', phone: '' },
-        projects: new Map(),
-        payments: [],
-      });
-    }
-    customerMap.get(custId)!.projects.set(prj.id, prj);
-  }
-
-  // Then add all payments
-  for (const p of allPayments) {
-    const custId = p.customerId || 'unassigned';
-    if (!customerMap.has(custId)) {
-      customerMap.set(custId, {
-        customer: p.customer || { id: custId, fullName: 'Direct Client', phone: '' },
-        projects: new Map(),
-        payments: [],
-      });
-    }
-    const entry = customerMap.get(custId)!;
-    entry.payments.push(p);
-    if (p.project) {
-      entry.projects.set(p.project.id, p.project);
-    }
-  }
-
-  // Compute aggregations per customer
-  const clientRows = Array.from(customerMap.values()).map(entry => {
-    const projectList = Array.from(entry.projects.values());
-    const projectTotalBudget = projectList.reduce((sum, prj) => {
-      const b = Number(prj.budget) || 0;
-      return sum + b;
-    }, 0);
-    
-    // Total received = payments with ADVANCE or DONE (or legacy without status)
-    const receivedPayments = entry.payments.filter(p => isReceived(p.paymentStatus));
-    const totalPaid = receivedPayments.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-
-    // If there are projects with budgets, use projectTotalBudget. Else if contracts with finalAmount, use that.
-    // If no project budget exists, fallback to totalPaid so pending is 0 unless pending payment records exist.
-    const pendingPaymentRecords = entry.payments.filter(p => !isReceived(p.paymentStatus));
-    const pendingRecordAmount = pendingPaymentRecords.reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
-
-    const totalAmount = projectList.length ? projectTotalBudget : (totalPaid + pendingRecordAmount);
-    const pendingAmount = Math.max(0, totalAmount - totalPaid);
-
-    let status = 'CLEARED';
-    if (pendingAmount > 0 && totalPaid > 0) {
-      status = 'PARTIAL';
-    } else if (pendingAmount > 0 && totalPaid === 0) {
-      status = 'PENDING';
-    }
-
-    return {
-      customerId: entry.customer.id,
-      customer: entry.customer,
-      projects: projectList,
-      totalAmount,
-      totalPaid,
-      pendingAmount,
-      status,
-      paymentsCount: entry.payments.length,
-      payments: entry.payments,
-    };
-  });
-
-  // Apply search filter if present
-  let filteredRows = clientRows;
-  if (search) {
-    const q = search.toLowerCase();
-    filteredRows = clientRows.filter(r => 
-      r.customer.fullName?.toLowerCase().includes(q) ||
-      r.customer.phone?.toLowerCase().includes(q) ||
-      r.projects.some(p => p.name?.toLowerCase().includes(q))
-    );
-  }
-
-  res.json({
-    success: true,
-    data: filteredRows,
-  });
-});
-
-export const getFinanceSummary = asyncHandler(async (req: Request, res: Response) => {
-  const { domain } = req.query as Record<string, string>;
-  const wherePayment: any = {};
-  const whereProject: any = {};
-
-  if (domain && (domain === 'WEDDING' || domain === 'FASHION')) {
-    wherePayment.domain = domain as BusinessDomain;
-    whereProject.projectType = domain as any;
-  }
-
-  const [allPayments, allProjects] = await Promise.all([
-    prisma.payment.findMany({
-      where: wherePayment,
-      select: { amount: true, domain: true, paymentStatus: true },
-    }),
-    prisma.project.findMany({
-      where: whereProject,
-      select: { budget: true, baseBudget: true, studioAmount: true, projectType: true },
-    }),
-  ]);
-
-  // Only count payments that are RECEIVED (ADVANCE or DONE, or legacy null)
-  const receivedPayments = allPayments.filter(p => isReceived(p.paymentStatus));
-  const pendingPayments = allPayments.filter(p => !isReceived(p.paymentStatus));
-
-  const totalReceived = receivedPayments.reduce((s, p) => s + Number(p.amount), 0);
-  const weddingReceived = receivedPayments
-    .filter(p => p.domain === 'WEDDING')
-    .reduce((s, p) => s + Number(p.amount), 0);
-  const fashionReceived = receivedPayments
-    .filter(p => p.domain === 'FASHION')
-    .reduce((s, p) => s + Number(p.amount), 0);
-
-  const totalPendingAmt = pendingPayments.reduce((s, p) => s + Number(p.amount), 0);
-
-  const totalRevenue = allProjects.reduce((s, p) => {
-    const b = Number(p.budget) || 0;
-    return s + b;
-  }, 0);
-
-  // Outstanding = total project budgets minus what has been received
-  const outstanding = Math.max(0, totalRevenue - totalReceived);
-
-  res.json({
-    success: true,
-    data: {
-      totalReceived,
-      totalPending: outstanding,
-      totalPendingRecords: totalPendingAmt,
-      totalRevenue,
-      weddingReceived,
-      fashionReceived,
-      breakdown: {
-        wedding: { received: weddingReceived },
-        fashion: { received: fashionReceived },
+  const domain = validDomain(req.query.domain as string);
+  const search = String(req.query.search || '').trim().toLowerCase();
+  const clients = await prisma.customer.findMany({
+    select: {
+      ...accountSelect,
+      payments: {
+        orderBy: [{ paymentDate: 'desc' }, { id: 'desc' }],
+        include: {
+          project: { select: { id: true, name: true, projectNumber: true, projectType: true, budget: true } },
+          contract: { select: { id: true, contractNumber: true, finalAmount: true } },
+        },
       },
     },
   });
+  const rows = clients.flatMap(client => {
+    const { projects: _, contracts: __, payments: allPayments, ...customer } = client;
+    const { totalContractValue, totalPaid, remainingAmount, byDomain } = accountBalance(client, domain);
+    const projects = byDomain.flatMap(g => g.projects);
+    const paymentDomains = new Map(byDomain.flatMap(g => g.payments.map(p => [p.id, g.domain] as const)));
+    const payments = allPayments.filter(p => paymentDomains.has(p.id)).map(p => ({
+      ...p, domain: paymentDomains.get(p.id),
+    }));
+    if (!projects.length && !payments.length && !byDomain.some(g => g.standaloneCount)) return [];
+    if (search && ![customer.fullName, customer.phone, ...projects.map(p => p.name)]
+      .some(s => s?.toLowerCase().includes(search))) return [];
+    return [{
+      customerId: customer.id, customer, projects, payments, paymentsCount: payments.length,
+      totalAmount: totalContractValue, totalPaid, pendingAmount: remainingAmount,
+      status: remainingAmount === 0 ? 'CLEARED' : totalPaid > 0 ? 'PARTIAL' : 'PENDING',
+      balances: Object.fromEntries(byDomain.map(g => [g.domain, {
+        totalAmount: rupees(g.billed), pendingAmount: rupees(g.due), directPaid: rupees(g.direct),
+      }])),
+    }];
+  });
+  res.json({ success: true, data: rows, summary: summarizeAccounts(clients, domain) });
+});
+
+export const getFinanceSummary = asyncHandler(async (req: Request, res: Response) => {
+  const clients = await prisma.customer.findMany({ select: accountSelect });
+  res.json({ success: true, data: summarizeAccounts(clients, validDomain(req.query.domain as string)) });
+});
+
+export const getPaymentStats = asyncHandler(async (_req: Request, res: Response) => {
+  const clients = await prisma.customer.findMany({ select: accountSelect });
+  const totals = summarizeAccounts(clients);
+  const today = businessDate();
+  const payments = clients.flatMap(c => c.payments);
+  const collected = (prefix: string) => rupees(receivedPaise(payments.filter(p => p.paymentDate.toISOString().startsWith(prefix))));
+  res.json({ success: true, data: {
+    todayCollection: collected(today), monthCollection: collected(today.slice(0, 7)),
+    totalRevenue: totals.totalReceived, pendingPayments: totals.totalPending,
+  } });
 });
 
 export const getPayment = asyncHandler(async (req: Request, res: Response) => {
@@ -256,261 +123,118 @@ export const getPayment = asyncHandler(async (req: Request, res: Response) => {
     where: { id: req.params.id },
     include: { customer: true, contract: true, project: true },
   });
-  if (!payment) throw new ApiError(404, 'Payment not found');
+  if (!payment) throw ApiError.notFound('Payment not found');
   res.json({ success: true, data: payment });
 });
 
+const paymentInclude = {
+  customer: { select: { id: true, fullName: true } },
+  project: { select: { id: true, name: true, projectType: true } },
+  contract: { select: { id: true, contractNumber: true } },
+} as const;
+
+// Recheck the balance inside the write transaction, including status-only edits.
+// A competing payment can invalidate the check. Retry with a fresh snapshot.
+async function writePayment(body: Record<string, any>, id?: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await prisma.$transaction(async tx => {
+        const current = id ? await tx.payment.findUnique({ where: { id } }) : null;
+        if (id && !current) throw ApiError.notFound('Payment not found');
+        const customerId = body.customerId ?? current?.customerId;
+        if (!customerId || (current && current.customerId !== customerId)) {
+          throw ApiError.badRequest('Select the original client for this payment');
+        }
+        const client = await tx.customer.findUnique({
+          where: { id: customerId },
+          select: { ...accountSelect, payments: { ...accountFields.payments, where: id ? { id: { not: id } } : {} } },
+        });
+        if (!client) throw ApiError.badRequest('Customer not found');
+
+        let projectId = body.projectId !== undefined ? body.projectId || null : current?.projectId || null;
+        const projectChanged = current && projectId !== current.projectId;
+        let contractId = body.contractId !== undefined ? body.contractId || null : projectChanged ? null : current?.contractId || null;
+        const contract = client.contracts.find(c => c.id === contractId);
+        if (contractId && (!contract || (projectId && projectId !== contract.projectId))) {
+          throw ApiError.badRequest('The contract does not belong to the selected client and project');
+        }
+        projectId = projectId || contract?.projectId || null;
+        const project = client.projects.find(p => p.id === projectId);
+        if (projectId && !project) throw ApiError.badRequest('The project does not belong to this client');
+        if (project && !contractId) {
+          const linked = client.contracts.filter(c => c.projectId === projectId && c.status !== 'CANCELLED');
+          if (linked.length === 1) contractId = linked[0].id;
+        }
+        const domain: BusinessDomain = project?.projectType || (contract ? client.clientType : body.domain ?? current?.domain ?? client.clientType);
+        if (!validDomain(domain)) throw ApiError.badRequest('Invalid payment domain');
+
+        const amount = money(body.amount === undefined ? current?.amount.toString() : body.amount, 'Payment amount', true);
+        const paymentMethod: PaymentMethod = body.paymentMethod ?? current?.paymentMethod ?? 'UPI';
+        const paymentType: PaymentType = body.paymentType ?? current?.paymentType ?? (body.paymentStatus === 'DONE' ? 'INSTALLMENT' : 'ADVANCE');
+        const paymentStatus: PaymentStatus = body.paymentStatus === undefined
+          ? (current ? current.paymentStatus : paymentType === 'ADVANCE' ? 'ADVANCE' : 'DONE') : body.paymentStatus;
+        if (!Object.values(PaymentMethod).includes(paymentMethod) || !Object.values(PaymentType).includes(paymentType) ||
+            (!(current && body.paymentStatus === undefined && paymentStatus == null) && !Object.values(PaymentStatus).includes(paymentStatus))) {
+          throw ApiError.badRequest('Invalid payment method, type or status');
+        }
+        const paymentDate = body.paymentDate === undefined ? current?.paymentDate ?? new Date(businessDate()) : new Date(body.paymentDate);
+        if (!Number.isFinite(paymentDate.getTime()) || body.paymentDate === null) throw ApiError.badRequest('Invalid payment date');
+
+        const group = accountBalance(client, domain).byDomain[0];
+        const sameScope = current && current.projectId === projectId && current.contractId === contractId && current.domain === domain;
+        const delta = receiptPaise({ amount, paymentType, paymentStatus });
+        const old = sameScope ? receiptPaise(current) : 0;
+        const linkedIds = new Set(client.contracts.filter(c => c.projectId === projectId).map(c => c.id));
+        const prior = project ? receivedPaise(group.payments.filter(p => p.projectId === projectId ||
+          (!p.projectId && linkedIds.has(p.contractId)))) : contract
+          ? receivedPaise(group.payments.filter(p => p.contractId === contractId)) : group.direct;
+        const price = project ? projectPrice(project) : contract ? paise(contract.finalAmount) : group.billed;
+        if (delta > 0 && delta > old) {
+          if (project?.status === 'CANCELLED' || contract?.status === 'CANCELLED') {
+            throw ApiError.badRequest('Cannot collect against a cancelled booking');
+          }
+          const open = project || contract ? Math.max(0, price - prior) : group.due;
+          const available = group.billed > 0 ? Math.min(open, group.due) : open;
+          if ((price > 0 || group.billed > 0) && delta > available) {
+            throw ApiError.badRequest('Payment exceeds the remaining balance of ₹' + rupees(available));
+          }
+        }
+        if (delta < 0 && delta < old && -delta > prior) {
+          throw ApiError.badRequest('Refund exceeds the amount received for this booking');
+        }
+
+        const data = {
+          customerId, projectId, contractId, domain, amount, paymentMethod, paymentType, paymentStatus, paymentDate,
+          transactionId: body.transactionId === undefined ? current?.transactionId : body.transactionId || null,
+          reference: body.reference === undefined ? current?.reference : body.reference || null,
+          notes: body.notes === undefined ? current?.notes : body.notes || null,
+        };
+        return id ? tx.payment.update({ where: { id }, data, include: paymentInclude })
+          : tx.payment.create({ data, include: paymentInclude });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+    } catch (error) {
+      if (error.code !== 'P2034') throw error;
+      if (attempt >= 2) throw ApiError.conflict('The balance changed. Refresh and try again.');
+    }
+  }
+}
+
 export const createPayment = asyncHandler(async (req: Request, res: Response) => {
-  const {
-    customerId,
-    projectId,
-    contractId,
-    domain,
-    amount,
-    paymentMethod = 'UPI',
-    paymentType = 'ADVANCE',
-    paymentStatus,
-    paymentDate = new Date(),
-    transactionId,
-    reference,
-    notes,
-  } = req.body;
-
-  if (!customerId || !amount) {
-    throw new ApiError(400, 'Customer and amount are required');
-  }
-  if (Number(amount) <= 0) {
-    throw new ApiError(400, 'Payment amount must be greater than 0');
-  }
-
-  // Validate customer exists
-  const customer = await prisma.customer.findUnique({ where: { id: customerId } });
-  if (!customer) throw new ApiError(400, 'Customer not found');
-
-  let resolvedProjectId = projectId && projectId !== '' ? projectId : null;
-  let resolvedContractId = contractId && contractId !== '' ? contractId : null;
-
-  if (resolvedContractId && !resolvedProjectId) {
-    const contract = await prisma.contract.findUnique({ where: { id: resolvedContractId } });
-    if (contract?.projectId) {
-      resolvedProjectId = contract.projectId;
-    }
-  }
-
-  let resolvedDomain: BusinessDomain = (domain as BusinessDomain) || 'WEDDING';
-
-  if (resolvedProjectId) {
-    const project = await prisma.project.findUnique({ where: { id: resolvedProjectId } });
-    if (!project) throw new ApiError(400, 'Project not found');
-    resolvedDomain = project.projectType === 'FASHION' ? 'FASHION' : 'WEDDING';
-
-    if (!resolvedContractId) {
-      const existingContract = await prisma.contract.findFirst({ where: { projectId: resolvedProjectId } });
-      if (existingContract) {
-        resolvedContractId = existingContract.id;
-      }
-    }
-  }
-
-  // Determine paymentStatus: if explicitly provided use it, else derive from paymentType for compat
-  let resolvedStatus: PaymentStatus | undefined;
-  if (paymentStatus && ['ADVANCE', 'PENDING', 'DONE'].includes(paymentStatus)) {
-    resolvedStatus = paymentStatus as PaymentStatus;
-  } else {
-    // Map legacy paymentType to paymentStatus for new payments
-    resolvedStatus = 'ADVANCE';
-  }
-
-  // Validate against pending amount
-  if (resolvedProjectId) {
-    const project = await prisma.project.findUnique({
-      where: { id: resolvedProjectId },
-      select: { id: true, budget: true, baseBudget: true, studioAmount: true },
-    });
-    if (project) {
-      const projBudget = Number(project.budget) || 0;
-      if (projBudget > 0) {
-        const existingPayments = await prisma.payment.findMany({
-          where: { projectId: resolvedProjectId },
-          select: { amount: true, paymentStatus: true },
-        });
-        const totalPaid = existingPayments
-          .filter((p) => isReceived(p.paymentStatus))
-          .reduce((sum, p) => sum + Number(p.amount), 0);
-        const remainingPending = Math.max(0, projBudget - totalPaid);
-        if (Number(amount) > remainingPending) {
-          throw new ApiError(
-            400,
-            `Cannot receive more than pending amount. Remaining balance is ₹${remainingPending}. You entered ₹${amount}.`
-          );
-        }
-      }
-    }
-  } else {
-    // If no specific project selected, check across customer's projects in that domain
-    const customerProjects = await prisma.project.findMany({
-      where: {
-        customerId,
-        ...(resolvedDomain !== 'GENERAL' && { projectType: resolvedDomain === 'FASHION' ? 'FASHION' : 'WEDDING' }),
-      },
-      select: { id: true, budget: true, baseBudget: true, studioAmount: true },
-    });
-    if (customerProjects.length > 0) {
-      const totalShootAmount = customerProjects.reduce((sum, p) => {
-        const b = Number(p.budget) || 0;
-        return sum + b;
-      }, 0);
-      if (totalShootAmount > 0) {
-        const existingPayments = await prisma.payment.findMany({
-          where: { customerId, domain: resolvedDomain },
-          select: { amount: true, paymentStatus: true },
-        });
-        const totalPaid = existingPayments
-          .filter((p) => isReceived(p.paymentStatus))
-          .reduce((sum, p) => sum + Number(p.amount), 0);
-        const remainingPending = Math.max(0, totalShootAmount - totalPaid);
-        if (Number(amount) > remainingPending) {
-          throw new ApiError(
-            400,
-            `Cannot receive more than pending amount. Remaining balance is ₹${remainingPending}. You entered ₹${amount}.`
-          );
-        }
-      }
-    }
-  }
-
-  const payment = await prisma.payment.create({
-    data: {
-      customerId,
-      projectId: resolvedProjectId,
-      contractId: resolvedContractId,
-      domain: resolvedDomain,
-      amount: Number(amount),
-      paymentMethod: paymentMethod as PaymentMethod,
-      paymentType: paymentType as PaymentType,
-      paymentStatus: resolvedStatus,
-      paymentDate: new Date(paymentDate),
-      transactionId: transactionId || null,
-      reference: reference || null,
-      notes: notes || null,
-    },
-    include: {
-      customer: { select: { id: true, fullName: true } },
-      project: { select: { id: true, name: true, projectType: true } },
-      contract: { select: { id: true, contractNumber: true } },
-    },
-  });
-
-
+  const payment = await writePayment(req.body);
   res.status(201).json({ success: true, data: payment });
 });
 
 export const updatePayment = asyncHandler(async (req: Request, res: Response) => {
-  const { id } = req.params;
-
-  const existing = await prisma.payment.findUnique({ where: { id } });
-  if (!existing) throw new ApiError(404, 'Payment not found');
-
-  const data: any = { ...req.body };
-
-  if (data.amount !== undefined) {
-    if (Number(data.amount) <= 0) throw new ApiError(400, 'Amount must be greater than 0');
-    data.amount = Number(data.amount);
-
-    const targetCustId = data.customerId || existing.customerId;
-    const targetPrjId = data.projectId !== undefined ? (data.projectId || null) : existing.projectId;
-    const targetDomain = (data.domain || existing.domain) as BusinessDomain;
-
-    if (targetPrjId) {
-      const project = await prisma.project.findUnique({
-        where: { id: targetPrjId },
-        select: { id: true, budget: true, baseBudget: true, studioAmount: true },
-      });
-      if (project) {
-        const projBudget = Number(project.budget) || 0;
-        if (projBudget > 0) {
-          const existingPayments = await prisma.payment.findMany({
-            where: { projectId: targetPrjId, id: { not: id } },
-            select: { amount: true, paymentStatus: true },
-          });
-          const otherPaid = existingPayments
-            .filter((p) => isReceived(p.paymentStatus))
-            .reduce((sum, p) => sum + Number(p.amount), 0);
-          const remainingPending = Math.max(0, projBudget - otherPaid);
-          if (Number(data.amount) > remainingPending) {
-            throw new ApiError(
-              400,
-              `Cannot receive more than pending amount. Remaining balance is ₹${remainingPending}. You entered ₹${data.amount}.`
-            );
-          }
-        }
-      }
-    } else {
-      const customerProjects = await prisma.project.findMany({
-        where: {
-          customerId: targetCustId,
-          ...(targetDomain !== 'GENERAL' && { projectType: targetDomain === 'FASHION' ? 'FASHION' : 'WEDDING' }),
-        },
-        select: { id: true, budget: true, baseBudget: true, studioAmount: true },
-      });
-      if (customerProjects.length > 0) {
-        const totalShootAmount = customerProjects.reduce((sum, p) => {
-          const b = Number(p.budget) || 0;
-          return sum + b;
-        }, 0);
-        if (totalShootAmount > 0) {
-          const existingPayments = await prisma.payment.findMany({
-            where: { customerId: targetCustId, domain: targetDomain, id: { not: id } },
-            select: { amount: true, paymentStatus: true },
-          });
-          const otherPaid = existingPayments
-            .filter((p) => isReceived(p.paymentStatus))
-            .reduce((sum, p) => sum + Number(p.amount), 0);
-          const remainingPending = Math.max(0, totalShootAmount - otherPaid);
-          if (Number(data.amount) > remainingPending) {
-            throw new ApiError(
-              400,
-              `Cannot receive more than pending amount. Remaining balance is ₹${remainingPending}. You entered ₹${data.amount}.`
-            );
-          }
-        }
-      }
-    }
-  }
-  if (data.paymentDate) data.paymentDate = new Date(data.paymentDate);
-  if (data.paymentStatus && !['ADVANCE', 'PENDING', 'DONE'].includes(data.paymentStatus)) {
-    throw new ApiError(400, 'Invalid paymentStatus. Must be ADVANCE, PENDING, or DONE');
-  }
-
-  // Strip read-only / relation fields
-  delete data.id;
-  delete data.createdAt;
-  delete data.customer;
-  delete data.project;
-  delete data.contract;
-
-  const payment = await prisma.payment.update({
-    where: { id },
-    data,
-    include: {
-      customer: { select: { id: true, fullName: true } },
-      project: { select: { id: true, name: true, projectType: true } },
-      contract: { select: { id: true, contractNumber: true } },
-    },
-  });
-
+  const payment = await writePayment(req.body, req.params.id);
   res.json({ success: true, data: payment });
 });
 
-export const patchPayment = asyncHandler(async (req: Request, res: Response, next: any) => {
-  // Same as updatePayment but for PATCH (partial update)
-  return updatePayment(req, res, next);
-});
+export const patchPayment = updatePayment;
 
 export const deletePayment = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
   const existing = await prisma.payment.findUnique({ where: { id } });
-  if (!existing) throw new ApiError(404, 'Payment not found');
+  if (!existing) throw ApiError.notFound('Payment not found');
   await prisma.payment.delete({ where: { id } });
   res.json({ success: true, message: 'Payment deleted successfully' });
 });

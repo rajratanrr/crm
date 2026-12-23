@@ -3,8 +3,9 @@ import { Request, Response } from 'express';
 
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
-import { projectFinancials } from '../utils/projectFinance';
 import { saveProject } from '../services/projectSave';
+import { legacyPayments, projectFinancials, withTotals } from '../utils/projectFinance';
+import { receiptFields } from '../lib/finance';
 
 export const getProjects = asyncHandler(async (req: Request, res: Response) => {
   const { type, projectType, status, customerId, search } = req.query as Record<string, string>;
@@ -34,7 +35,7 @@ export const getProjects = asyncHandler(async (req: Request, res: Response) => {
     include: {
       customer: { select: { id: true, fullName: true, phone: true, email: true, clientType: true } },
       payments: { select: { id: true, amount: true, paymentDate: true, paymentMethod: true, paymentStatus: true, paymentType: true } },
-      contracts: { select: { id: true, contractNumber: true, finalAmount: true, status: true } },
+      contracts: { select: { id: true, contractNumber: true, finalAmount: true, subtotal: true, tax: true, discount: true, status: true, payments: legacyPayments } },
       tasks: { select: { id: true, status: true } },
       deliverables: { select: { id: true, status: true, type: true, notes: true, dueDate: true, deliveryLink: true } },
       events: { include: { assignments: { include: { employee: true } } } },
@@ -48,8 +49,7 @@ export const getProjects = asyncHandler(async (req: Request, res: Response) => {
     orderBy: { createdAt: 'desc' },
   });
 
-  const formatted = projects.map(p => ({ ...p, ...projectFinancials(p) }));
-
+  const formatted = projects.map(withTotals);
   res.json({ success: true, data: formatted });
 });
 
@@ -60,7 +60,7 @@ export const getProject = asyncHandler(async (req: Request, res: Response) => {
     include: {
       customer: true,
       events: { include: { subEvents: true, assignments: { include: { employee: true } } } },
-      contracts: { include: { items: true } },
+      contracts: { include: { items: true, payments: legacyPayments } },
       payments: { orderBy: { paymentDate: 'desc' } },
       tasks: { include: { assignedEmployee: true } },
       deliverables: true,
@@ -77,7 +77,7 @@ export const getProject = asyncHandler(async (req: Request, res: Response) => {
 
   if (!project) throw new ApiError(404, 'Project not found');
 
-  res.json({ success: true, data: { ...project, ...projectFinancials(project) } });
+  res.json({ success: true, data: withTotals(project) });
 });
 
 export const getProjectFinancialSummary = asyncHandler(async (req: Request, res: Response) => {
@@ -85,14 +85,14 @@ export const getProjectFinancialSummary = asyncHandler(async (req: Request, res:
   const project = await prisma.project.findUnique({
     where: { id },
     include: {
-      payments: { select: { amount: true, paymentStatus: true, paymentType: true } },
+      payments: { select: receiptFields },
+      contracts: { select: { status: true, subtotal: true, tax: true, discount: true, finalAmount: true, payments: legacyPayments } },
       modelAssignments: { select: { modelRate: true } },
     },
   });
-
-  if (!project) throw new ApiError(404, 'Project not found');
-
-  res.json({ success: true, data: { projectId: id, ...projectFinancials(project) } });
+  if (!project) throw ApiError.notFound('Project not found');
+  const payments = [...project.payments, ...project.contracts.flatMap(c => c.payments)];
+  res.json({ success: true, data: { projectId: id, ...projectFinancials({ ...project, payments }) } });
 });
 
 export const createProject = asyncHandler(async (req: Request, res: Response) => {
@@ -107,55 +107,57 @@ export const updateProject = asyncHandler(async (req: Request, res: Response) =>
 
 export const deleteProject = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const existing = await prisma.project.findUnique({ where: { id } });
-  if (!existing) throw new ApiError(404, "Project not found");
+  await prisma.$transaction(async tx => {
+    const existing = await tx.project.findUnique({ where: { id } });
+    if (!existing) throw new ApiError(404, "Project not found");
 
-  // 1. Find all contracts linked to this project
-  const contracts = await prisma.contract.findMany({ where: { projectId: id }, select: { id: true } });
-  const contractIds = contracts.map(c => c.id);
+    // 1. Find all contracts linked to this project
+    const contracts = await tx.contract.findMany({ where: { projectId: id }, select: { id: true } });
+    const contractIds = contracts.map(c => c.id);
 
-  // 2. Delete deliverables linked to this project or its contracts (avoids FK error on contractId)
-  await prisma.deliverable.deleteMany({
-    where: {
-      OR: [
-        { projectId: id },
-        ...(contractIds.length > 0 ? [{ contractId: { in: contractIds } }] : []),
-      ],
-    },
-  });
+    // 2. Delete deliverables linked to this project or its contracts (avoids FK error on contractId)
+    await tx.deliverable.deleteMany({
+      where: {
+        OR: [
+          { projectId: id },
+          ...(contractIds.length > 0 ? [{ contractId: { in: contractIds } }] : []),
+        ],
+      },
+    });
 
-  // 3. Delete payments linked to this project or its contracts
-  await prisma.payment.deleteMany({
-    where: {
-      OR: [
-        { projectId: id },
-        ...(contractIds.length > 0 ? [{ contractId: { in: contractIds } }] : []),
-      ],
-    },
-  });
+    // 3. Delete payments linked to this project or its contracts
+    await tx.payment.deleteMany({
+      where: {
+        OR: [
+          { projectId: id },
+          ...(contractIds.length > 0 ? [{ contractId: { in: contractIds } }] : []),
+        ],
+      },
+    });
 
-  // 4. Delete contracts & items
-  if (contractIds.length > 0) {
-    await prisma.invoice.deleteMany({ where: { contractId: { in: contractIds } } });
-    await prisma.contractItem.deleteMany({ where: { contractId: { in: contractIds } } });
-    await prisma.contract.deleteMany({ where: { projectId: id } });
-  }
+    // 4. Delete contracts & items
+    if (contractIds.length > 0) {
+      await tx.invoice.deleteMany({ where: { contractId: { in: contractIds } } });
+      await tx.contractItem.deleteMany({ where: { contractId: { in: contractIds } } });
+      await tx.contract.deleteMany({ where: { projectId: id } });
+    }
 
-  // 5. Delete tasks linked to this project
-  await prisma.task.deleteMany({ where: { projectId: id } });
+    // 5. Delete tasks linked to this project
+    await tx.task.deleteMany({ where: { projectId: id } });
 
-  // 6. Delete studio bookings linked to this project
-  await prisma.studioBooking.deleteMany({ where: { projectId: id } });
+    // 6. Delete studio bookings linked to this project
+    await tx.studioBooking.deleteMany({ where: { projectId: id } });
 
-  // 7. Delete fashion-specific sub-records
-  await prisma.fashionGarmentRequirement.deleteMany({ where: { projectId: id } });
-  await prisma.fashionProjectModel.deleteMany({ where: { projectId: id } });
+    // 7. Delete fashion-specific sub-records
+    await tx.fashionGarmentRequirement.deleteMany({ where: { projectId: id } });
+    await tx.fashionProjectModel.deleteMany({ where: { projectId: id } });
 
-  // 8. Unlink events
-  await prisma.event.updateMany({ where: { projectId: id }, data: { projectId: null } });
+    // 8. Unlink events
+    await tx.event.updateMany({ where: { projectId: id }, data: { projectId: null } });
 
-  // 9. Delete project
-  await prisma.project.delete({ where: { id } });
+    // 9. Delete project
+    await tx.project.delete({ where: { id } });
+  }, { timeout: 15000 });
   res.json({ success: true, message: "Project deleted successfully" });
 });
 

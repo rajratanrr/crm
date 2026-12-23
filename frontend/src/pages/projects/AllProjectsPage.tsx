@@ -1,6 +1,7 @@
+import { businessDate, moneySum } from '../../lib/finance';
 import { useEffect, useState } from 'react';
 import { Plus, Search, Filter, Heart, Shirt, Calendar, IndianRupee, Trash2, Edit2, Camera, Eye, CreditCard } from 'lucide-react';
-import { projectApi, customerApi, paymentApi, formatCurrency, formatDate } from '../../services/api';
+import { allPages, projectApi, customerApi, paymentApi, formatCurrency, formatDate } from '../../services/api';
 import StatusBadge from '../../components/ui/StatusBadge';
 import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
@@ -26,7 +27,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
     amount: '',
     paymentMethod: 'UPI',
     paymentType: 'ADVANCE',
-    paymentDate: new Date().toISOString().split('T')[0],
+    paymentDate: businessDate(),
     transactionId: '',
     notes: '',
   });
@@ -37,7 +38,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
       amount: '',
       paymentMethod: 'UPI',
       paymentType: (p.totalPaid || 0) > 0 ? 'INSTALLMENT' : 'ADVANCE',
-      paymentDate: new Date().toISOString().split('T')[0],
+      paymentDate: businessDate(),
       transactionId: '',
       notes: '',
     });
@@ -46,6 +47,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
 
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (paymentSubmitting) return;
     const amt = parseFloat(paymentForm.amount);
     if (isNaN(amt) || amt <= 0) {
       toast.error('Please enter a valid payment amount greater than ₹0');
@@ -105,10 +107,10 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
           status: statusFilter !== 'ALL' ? statusFilter : undefined,
           search: search || undefined,
         }),
-        customerApi.getAll(),
+        allPages(customerApi.getAll),
       ]);
       setProjects(pRes.data.data);
-      setCustomers(cRes.data.data);
+      setCustomers(cRes);
     } catch (err) {
       toast.error('Failed to load projects');
     } finally {
@@ -128,12 +130,12 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
     setProjectType(defaultType || 'WEDDING');
     setName('');
     setCustomerId(customers[0]?.id || '');
-    setStartDate(new Date().toISOString().split('T')[0]);
+    setStartDate(businessDate());
     setEndDate('');
     setBudget('');
     setStatus('PLANNING');
     setNotes('');
-    setWeddingDate(new Date().toISOString().split('T')[0]);
+    setWeddingDate(businessDate());
     setVenue('');
     setCity('');
     setFunctions('Haldi, Mehendi, Sangeet, Wedding Ceremony, Reception');
@@ -153,7 +155,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
     setCustomerId(p.customerId);
     setStartDate(p.startDate ? p.startDate.split('T')[0] : '');
     setEndDate(p.endDate ? p.endDate.split('T')[0] : '');
-    setBudget(String(p.budget || ''));
+    setBudget(String(p.contractAmount ?? p.budget ?? ''));
     setStatus(p.status || 'PLANNING');
     setNotes(p.notes || '');
     setWeddingDate(p.weddingDate ? p.weddingDate.split('T')[0] : '');
@@ -224,9 +226,9 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
   };
 
   // Calculations
-  const totalBudget = projects.reduce((sum, p) => sum + Number(p.budget || 0), 0);
-  const totalPaid = projects.reduce((sum, p) => sum + Number(p.totalPaid || 0), 0);
-  const totalRemaining = projects.reduce((sum, p) => sum + Number(p.remainingAmount || 0), 0);
+  const totalBudget = moneySum(projects.filter(p => p.status !== 'CANCELLED'), p => p.contractAmount ?? p.budget);
+  const totalPaid = moneySum(projects, p => p.totalPaid);
+  const totalRemaining = moneySum(projects, p => p.remainingAmount);
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-10">
@@ -393,7 +395,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
                       <StatusBadge status={p.status} />
                     </td>
                     <td className="py-3.5 px-4 text-right font-semibold text-gray-900">
-                      {formatCurrency(p.budget)}
+                      {formatCurrency(p.contractAmount ?? p.budget)}
                     </td>
                     <td className="py-3.5 px-4 text-right font-medium text-emerald-600">
                       {formatCurrency(p.totalPaid)}
@@ -439,12 +441,12 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
             <p className="text-xs text-gray-400 mt-1 max-w-sm mx-auto">
               {search ? 'No projects match your search query.' : 'Create a project from Wedding Projects or Fashion Shoots.'}
             </p>
-            <button
+            {defaultType && <button
               onClick={openCreateModal}
               className="mt-4 px-4 py-2 bg-[#C59B27] hover:bg-[#b58c1e] text-white text-xs font-semibold rounded-xl transition-all"
             >
               Create Project
-            </button>
+            </button>}
           </div>
         )}
       </div>
@@ -666,7 +668,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
               <input
                 type="number"
                 min="0"
-                step="any"
+                step="0.01"
                 value={budget}
                 onKeyDown={(e) => {
                   if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
@@ -758,8 +760,8 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
                 <input
                   required
                   type="number"
-                  min="1"
-                  step="any"
+                  min="0.01"
+                  step="0.01"
                   placeholder="Enter amount received"
                   value={paymentForm.amount}
                   onKeyDown={(e) => {

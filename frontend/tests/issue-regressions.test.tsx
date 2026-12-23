@@ -11,7 +11,7 @@ import InvoicesPage from '../src/pages/invoices/InvoicesPage';
 import AllProjectsPage from '../src/pages/projects/AllProjectsPage';
 import Deliverables from '../src/wedding/pages/Deliverables';
 import CreateProject from '../src/wedding/pages/CreateProject';
-import { projectApi, eventApi, customerApi, employeeApi, bookingApi, modelApi, userAccountApi, invoiceApi, contractApi } from '../src/services/api';
+import { projectApi, eventApi, customerApi, employeeApi, bookingApi, modelApi, userAccountApi, invoiceApi, contractApi, paymentApi, leadApi } from '../src/services/api';
 
 const state = vi.hoisted(() => ({
   user: { id: 'owner', name: 'Owner', email: 'owner@example.test', role: 'OWNER' },
@@ -65,6 +65,26 @@ describe('reported CRM workflows', () => {
     render(<AllProjectsPage />);
     await screen.findByText(wedding.name);
     expect(screen.queryByRole('button', { name: /New Project/ })).toBeNull();
+  });
+
+  it('loads wedding contacts and booked crew alongside paginated payment history', async () => {
+    const { useStore } = await vi.importActual<any>('../src/wedding/store');
+    vi.mocked(leadApi.getAll).mockResolvedValue(response([]) as any);
+    vi.mocked(projectApi.getAll).mockResolvedValue(response([{ ...wedding, events, totalPaid: 1000 }]) as any);
+    vi.mocked(paymentApi.getAll).mockImplementation(async ({ page }) => ({
+      data: { pagination: { pages: 2 }, data: [{ id: String(page), projectId: wedding.id, domain: 'WEDDING', amount: 500, paymentStatus: 'DONE' }] },
+    }) as any);
+    localStorage.setItem('token', 'test-session');
+    try {
+      await useStore.getState().fetchFromDb();
+      const { projects, clients, payments } = useStore.getState();
+      expect(clients[0].phone).toBe(customer.phone);
+      expect(projects[0].events[0].assignments[0].employeeName).toBe('Review Photographer');
+      expect(projects[0].events[0].requirements).toEqual([{ role: 'Drone', count: 2 }]);
+      expect(payments).toHaveLength(2);
+    } finally {
+      localStorage.removeItem('token');
+    }
   });
 
   it('opens every event from +more with project names, contact information and crew details', async () => {
@@ -144,7 +164,8 @@ describe('reported CRM workflows', () => {
     vi.mocked(projectApi.getAll).mockImplementation(async () => response([saved]) as any);
     vi.mocked(projectApi.getOne).mockImplementation(async () => response(saved) as any);
     vi.mocked(projectApi.update).mockImplementation(async (_id, body) => {
-      saved = { ...saved, ...body, contractAmount: body.budget, contractSubtotal: body.contractSubtotal };
+      const total = body.contractSubtotal + (body.applyGst ? 1440 : 0);
+      saved = { ...saved, ...body, budget: total, contractAmount: total };
       return response(saved) as any;
     });
     const user = userEvent.setup();
@@ -157,7 +178,7 @@ describe('reported CRM workflows', () => {
     expect(modal.getAllByText('₹9,440').length).toBeGreaterThan(0);
     expect(modal.getByText('₹7,440')).toBeTruthy();
     await user.click(modal.getByRole('button', { name: /Save Changes/ }));
-    await waitFor(() => expect(projectApi.update).toHaveBeenCalledWith(fashion.id, expect.objectContaining({ applyGst: true, budget: 9440, contractSubtotal: 8000 })));
+    await waitFor(() => expect(projectApi.update).toHaveBeenCalledWith(fashion.id, expect.objectContaining({ applyGst: true, budget: 8000, contractSubtotal: 8000 })));
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
     await user.click(screen.getByRole('button', { name: `Edit ${fashion.name}` }));
     const reopened = within(await screen.findByRole('dialog'));

@@ -212,6 +212,10 @@ export default function CreateProject({ onDone, project }) {
       return
     }
 
+    if (!project && Number(receivedAmount) > Number(packageCost)) {
+      setError('The advance cannot exceed the package cost.')
+      return
+    }
     setSaving(true)
     try {
       const cid = project?.clientId || matchedClient?.id || ''
@@ -237,7 +241,8 @@ export default function CreateProject({ onDone, project }) {
           })),
       }
 
-      await (project ? updateProject(project.id, payload) : addProject(payload))
+      const result = project ? await updateProject(project.id, payload) : await addProject(payload)
+      if (!result) throw new Error('Booking was not confirmed. Check the client and payment details.')
 
       toast.success(project ? 'Project updated successfully!' : 'Project created successfully!')
       onDone()
@@ -456,7 +461,7 @@ export default function CreateProject({ onDone, project }) {
                 <input
                   type="number"
                   min="0"
-                  step="any"
+                  step="0.01"
                   value={packageCost}
                   onKeyDown={(e) => {
                     if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
@@ -471,16 +476,16 @@ export default function CreateProject({ onDone, project }) {
               </div>
             </div>
             <div>
-              <label className="label">Advance / Received Amount</label>
+              <label className="label">{project ? 'Already received (edit in Payments)' : 'Advance / Received Amount'}</label>
               <div className="flex">
                 <span className="inline-flex items-center px-3 rounded-l-lg border border-r-0 border-gray-200 bg-gray-50 text-sm">₹</span>
                 <input
                   type="number"
                   min="0"
-                  step="any"
+                  step="0.01"
                   max={packageCost || undefined}
-                  value={receivedAmount}
                   readOnly={!!project}
+                  value={receivedAmount}
                   onKeyDown={(e) => {
                     if (['e', 'E', '+', '-'].includes(e.key)) e.preventDefault();
                   }}

@@ -1,10 +1,10 @@
 # CRM issue review — 22 December 2026
 
-The requested review and fixes are implemented in the shared application source. Both production builds and all 18 regression tests pass. Changes have not been deployed, and the live database has not been changed.
+Both production builds and all 26 tests passed on 23 December after integration with the existing finance changes. All database checks used isolated local databases.
 
 ## Evidence and findings
 
-All four pages of each PDF were extracted and visually inspected. The 21-second video was reviewed through frames covering the recording; no audio-based conclusions were used. The attachments supplied issue evidence; the user's request defined the work to check and fix those issues.
+The review covered all four pages of each PDF and frames throughout the 21-second recording.
 
 | Source | Reported issue | Finding and resulting behavior |
 | --- | --- | --- |
@@ -16,7 +16,7 @@ All four pages of each PDF were extracted and visually inspected. The 21-second 
 | Same, page 2 | Different roles for each selected employee | The booking form previously shared one role list. Each employee now has a separate multi-role selection, saved in one validated transaction. Longer role combinations fit the database column. |
 | Same, page 3 | Contact, requirements and crew disappear | Fixed missing mappings and persistence. Customer phone, shoot times and role/count requirements now survive save and reload. Requirements are stored separately from named crew; editing a project preserves assignments. Project cards, the editor and calendar details display the saved data. |
 | Same, page 4 | Add shoots to the studio calendar | Studio calendar previously listed rentals only. Fashion shoots now appear from their shoot date even without a rental; users can filter shoots/rentals and open the related project. The master calendar uses the same calendar data mapping. |
-| `VIDEO-2026-12-22-11-29-12.mp4` | GST selection and total disappear after saving | GST was discarded by the update handler and reset by the editor. The flag now persists; an ₹8,000 shoot with GST stays ₹9,440 after repeated saves/reloads. Contract, invoice and project totals agree, without adding GST twice. Internal production/model costs no longer inflate the client bill. |
+| `VIDEO-2026-12-22-11-29-12.mp4` | GST selection and total disappear after saving | The project stores the GST choice explicitly. An ₹8,000 shoot with GST stays ₹9,440 after repeated saves. Matching draft invoices follow the updated quote. Issued and partial invoices keep their own totals. |
 
 The fourth page of the first PDF contains an unspecified future note rather than a concrete acceptance criterion. It did not define an additional change.
 
@@ -27,7 +27,7 @@ The fourth page of the first PDF contains an unspecified future note rather than
 - Named crew assignments and deliverable assignment annotations survive project edits. Batch crew booking validates all selected employees before saving.
 - Calendar, crew, project lists and fashion details refresh from the server. Wedding data retains its existing shared-store polling. Unsaved fashion form fields are not overwritten by background refreshes.
 - Shared customer, event, employee, deliverable and contract pickers fetch every page; explicitly paginated screens retain their pagination.
-- Existing monetary amounts are preserved by the database upgrade. GST choices, times or requirements that the old application never stored cannot be reconstructed automatically; enter those historical values again when needed.
+- The upgrade preserves existing amounts. For older bookings with no saved GST choice, the application recognizes an exact 18% contract breakdown and retains the legacy price fallback. New quotes can explicitly be zero even with studio costs. Historical choices, times or requirements that were never recorded need to be entered again.
 
 ## Deployment
 
@@ -63,22 +63,21 @@ Fresh databases still require the initial schema setup before starting the backe
 | --- | --- |
 | Backend production build (`npm run build`) | Passed |
 | Frontend production build (`npm run build`) | Passed; existing large-bundle warning remains |
-| Backend API/database regressions | 9 passed, using a separate local PostgreSQL database with synthetic records |
-| Frontend component workflows | 9 passed, using React Testing Library and jsdom with mocked API responses |
+| Backend finance, API and database tests | 16 passed, using two local PostgreSQL databases with synthetic records |
+| Frontend component and store workflows | 10 passed, using React Testing Library and jsdom with mocked API responses |
 | Frontend lint (`npm run lint`) | Exit code 0; repository lint warnings remain |
 | Patch whitespace (`git diff --check`) | Passed |
 
 Backend tests cover GST persistence and repeated saves, invoice/customer/finance agreement, transaction rollback, wedding details and roles, more than 20 calendar events, concurrent additions, independent employee accounts and access control, calendar merging, payment arithmetic, and repeatable database upgrades that preserve existing rows.
 
-Frontend tests cover the complete `+more` agenda, project labels/contact/crew, wedding deliverable search, per-employee role payloads, studio/shoot filters, GST reopening, invoice tax, login creation, failed wedding saves, and absence of generic project creation. These are component tests, not visual browser tests.
+Frontend tests cover the complete `+more` agenda, project labels/contact/crew, paginated wedding data, wedding deliverable search, per-employee role payloads, studio/shoot filters, GST reopening, invoice tax, login creation, failed wedding saves, and absence of generic project creation. Visual browser verification remains outstanding.
 
-Run the backend tests only against a prepared, disposable local database whose name ends in `_test`:
+To run the full backend suite, prepare two disposable local databases with the current Prisma schema. Replace the example username and port with your local values.
 
 ```sh
 cd backend
-TEST_DATABASE_URL='postgresql://USER@127.0.0.1:PORT/studio_crm_test' npm test
+TEST_DATABASE_URL='postgresql://user@127.0.0.1:55432/studio_crm_test' \
+CRM_FINANCE_TEST_URL='postgresql://user@127.0.0.1:55432/crm_finance_test_1' npm test
 ```
 
-The test runner rejects missing or non-local test URLs. The database must have the current Prisma schema. It removes only the fixtures created by that run. To run frontend tests, use `cd frontend` followed by `npm test`.
-
-Automatic approval review rejected opening Safari with the message “Computer Use was not approved to use Safari.” Visual browser verification therefore remains unconfirmed. No production deployment or live-data verification was performed.
+The issue tests require a database name ending in `_test` and clean up their fixtures. The finance integration test requires a fresh empty database named `crm_finance_test_` followed by digits. It leaves its fixtures in that database. Without the second URL the integration test is skipped. Run `npm test` in `frontend` for the frontend suite.
