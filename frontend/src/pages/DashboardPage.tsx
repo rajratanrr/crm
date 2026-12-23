@@ -208,7 +208,6 @@ export default function DashboardPage() {
             <Link to="/fashion/clients" className="hover:text-purple-700 underline">Brand Clients</Link> &bull;
             <Link to="/fashion/models" className="hover:text-purple-700 underline">Models</Link> &bull;
             <Link to="/fashion/garments" className="hover:text-purple-700 underline">Wardrobe</Link> &bull;
-            <Link to="/fashion/bookings" className="hover:text-purple-700 underline">Bays</Link> &bull;
             <Link to="/fashion/payments" className="hover:text-purple-700 underline">Payments</Link>
           </div>
         </div>

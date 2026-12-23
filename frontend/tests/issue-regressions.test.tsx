@@ -3,17 +3,16 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import { useAutoSync } from '../src/hooks/useAutoSync';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { Toaster } from 'react-hot-toast';
 import CalendarPage from '../src/pages/calendar/CalendarPage';
 import TeamBookingPage from '../src/pages/team/TeamBookingPage';
-import FashionBookingsPage from '../src/pages/fashion/FashionBookingsPage';
+import Sidebar from '../src/components/layout/Sidebar';
 import FashionProjectsPage from '../src/pages/fashion/FashionProjectsPage';
 import SettingsPage from '../src/pages/SettingsPage';
 import InvoicesPage from '../src/pages/invoices/InvoicesPage';
 import AllProjectsPage from '../src/pages/projects/AllProjectsPage';
 import Deliverables from '../src/wedding/pages/Deliverables';
 import CreateProject from '../src/wedding/pages/CreateProject';
-import { projectApi, eventApi, customerApi, employeeApi, bookingApi, modelApi, userAccountApi, invoiceApi, contractApi, paymentApi, leadApi } from '../src/services/api';
+import { projectApi, eventApi, customerApi, employeeApi, fashionBookingApi, modelApi, userAccountApi, invoiceApi, contractApi, paymentApi, leadApi } from '../src/services/api';
 
 const state = vi.hoisted(() => ({
   user: { id: 'owner', name: 'Owner', email: 'owner@example.test', role: 'OWNER' },
@@ -49,7 +48,7 @@ const events = ['Sangeet', 'Nikasi', 'Haldi', 'Wedding', 'Reception'].map((event
 beforeEach(() => {
   vi.resetAllMocks();
   window.scrollTo = vi.fn();
-  for (const service of [projectApi, eventApi, customerApi, employeeApi, bookingApi, modelApi, userAccountApi, invoiceApi, contractApi]) {
+  for (const service of [projectApi, eventApi, customerApi, employeeApi, fashionBookingApi, modelApi, userAccountApi, invoiceApi, contractApi]) {
     for (const method of Object.values(service)) vi.mocked(method).mockResolvedValue(response([]) as any);
   }
   vi.mocked(projectApi.getAll).mockResolvedValue(response([wedding]) as any);
@@ -176,60 +175,27 @@ describe('reported CRM workflows', () => {
     ]));
   });
 
-  it('shows fashion shoots without rentals and lets the studio calendar filter both kinds', async () => {
-    vi.mocked(projectApi.getAll).mockResolvedValue(response([fashion]) as any);
-    vi.mocked(bookingApi.getAll).mockResolvedValue(response([{ id: 'rental', date, studioBay: '2nd Floor', purpose: 'Independent rental', status: 'CONFIRMED' }]) as any);
-    const user = userEvent.setup();
-    render(<MemoryRouter><FashionBookingsPage /></MemoryRouter>);
-    expect(await screen.findByRole('link', { name: 'View shoot' })).toBeTruthy();
-    expect(screen.getAllByText('Independent rental')).toHaveLength(2);
-    await user.click(screen.getByRole('button', { name: 'Shoot calendar' }));
-    expect(screen.queryByText('Independent rental')).toBeNull();
-    expect(screen.getByRole('link', { name: 'View shoot' }).getAttribute('href')).toContain('projectId=fashion');
-    await user.click(screen.getByRole('button', { name: 'Studio rentals' }));
-    expect(screen.queryByRole('link', { name: 'View shoot' })).toBeNull();
-    expect(screen.getAllByText('Independent rental')).toHaveLength(2);
+  it('removes the rental section from desktop and mobile navigation while retaining Fashion Shoots', () => {
+    render(<MemoryRouter><Sidebar /></MemoryRouter>);
+    const menus = screen.getAllByRole('navigation');
+    expect(menus).toHaveLength(2);
+    for (const menu of menus) {
+      expect(within(menu).getByRole('link', { name: 'Fashion Shoots' }).getAttribute('href')).toBe('/fashion/projects');
+      expect(menu.querySelector('a[href="/fashion/bookings"]')).toBeNull();
+      expect(within(menu).queryByText(/Studio Calendar|For Rent/i)).toBeNull();
+    }
   });
 
-  it('books the chosen rental client without inheriting a campaign and clears the shoot on client changes', async () => {
-    const renter = { id: 'renter', fullName: 'Test Renter', companyName: 'Test Renter' };
-    const campaign = { ...fashion, shootDate: null };
-    vi.mocked(projectApi.getAll).mockResolvedValue(response([campaign]) as any);
-    vi.mocked(customerApi.getAll).mockResolvedValue(response([customer, renter]) as any);
-    const user = userEvent.setup();
-    render(<MemoryRouter><FashionBookingsPage /></MemoryRouter>);
-    await user.click(await screen.findByRole('button', { name: 'Book this day' }));
-    const client = screen.getByLabelText('Client / Brand') as HTMLSelectElement;
-    expect(client.value).toBe('');
-    await user.selectOptions(client, customer.id);
-    await user.selectOptions(screen.getByLabelText('Linked shoot (optional)'), campaign.id);
-    await user.selectOptions(client, renter.id);
-    expect(screen.queryByRole('option', { name: campaign.name })).toBeNull();
-    const existing = { id: 'old', date, studioBay: '2nd Floor', customerId: renter.id, customer: renter, projectId: campaign.id, project: campaign, status: 'CONFIRMED' };
-    vi.mocked(bookingApi.getAll).mockResolvedValue(response([existing]) as any);
-    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
-    expect(bookingApi.create).toHaveBeenCalledWith(expect.objectContaining({ date, customerId: renter.id, projectId: null }));
-    expect(await screen.findAllByText(renter.fullName)).toHaveLength(2);
-    expect(screen.queryByText(campaign.name)).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Edit rental for Test Renter' }));
-    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
-    expect(bookingApi.update).toHaveBeenCalledWith(existing.id, expect.objectContaining({ customerId: renter.id, projectId: null }));
-  });
-
-  it('tells the user when a chosen shoot became unavailable but the rental was saved', async ({ onTestFinished }) => {
-    vi.stubGlobal('matchMedia', () => ({ matches: false }));
-    onTestFinished(() => { vi.unstubAllGlobals(); });
+  it('keeps shoots and existing reservations on the shared calendar without a rental form', async () => {
     vi.mocked(projectApi.getAll).mockResolvedValue(response([fashion]) as any);
-    vi.mocked(bookingApi.create).mockResolvedValue(response({ customerId: customer.id, projectId: null }) as any);
-    const user = userEvent.setup();
-    render(<MemoryRouter><Toaster /><FashionBookingsPage /></MemoryRouter>);
-    await user.click(await screen.findByRole('button', { name: 'Book this day' }));
-    await user.selectOptions(screen.getByLabelText('Client / Brand'), customer.id);
-    await user.selectOptions(screen.getByLabelText('Linked shoot (optional)'), fashion.id);
-    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
-    expect(bookingApi.create).toHaveBeenCalledWith(expect.objectContaining({ customerId: customer.id, projectId: fashion.id }));
-    expect(await screen.findByText(/Rental saved without a shoot/)).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Save Booking' })).toBeNull();
+    vi.mocked(fashionBookingApi.getAll).mockResolvedValue(response([{
+      id: 'rental', date, studioBay: '2nd Floor', customerId: 'renter',
+      customer: { fullName: 'Existing renter' }, projectId: fashion.id, status: 'CONFIRMED',
+    }]) as any);
+    render(<MemoryRouter><CalendarPage initialFilter="FASHION" /></MemoryRouter>);
+    expect(await screen.findByText(fashion.name)).toBeTruthy();
+    expect(screen.getByText('Existing renter')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /Book Studio Rental/ })).toBeNull();
   });
 
   it('saves GST, reloads the saved checkbox and keeps the entered base amount unchanged', async () => {
