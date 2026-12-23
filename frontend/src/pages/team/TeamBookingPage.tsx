@@ -1,28 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   Users,
   Search,
   Plus,
-  Clock,
   MapPin,
   Calendar,
   CheckCircle2,
-  AlertCircle,
-  Briefcase,
   Phone,
   Mail,
   Camera,
-  Heart,
-  Shirt,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { employeeApi, eventApi, projectApi } from '../../services/api';
 import { formatDate } from '../../lib/utils';
-import StatusBadge from '../../components/ui/StatusBadge';
+import { businessDate } from '../../lib/finance';
+import { crewSchedule } from './crewSchedule';
 import Modal from '../../components/ui/Modal';
-import EmptyState from '../../components/ui/EmptyState';
 import toast from 'react-hot-toast';
 import { useAutoSync } from '../../hooks/useAutoSync';
 
@@ -49,6 +43,7 @@ export default function TeamBookingPage() {
   const [events, setEvents] = useState<any[]>([]);
   const [projects, setProjects] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [showAll, setShowAll] = useState<boolean>();
   const [search, setSearch] = useState('');
   const [selectedRole, setSelectedRole] = useState<string>('ALL');
   const [showModal, setShowModal] = useState(false);
@@ -118,18 +113,8 @@ export default function TeamBookingPage() {
 
   useAutoSync(loadData);
 
-  // Collect all assignments across events
-  const allAssignments: any[] = [];
-  events.forEach((evt) => {
-    if (evt.assignments && Array.isArray(evt.assignments)) {
-      evt.assignments.forEach((asg: any) => {
-        allAssignments.push({
-          ...asg,
-          event: evt,
-        });
-      });
-    }
-  });
+  const today = businessDate();
+  const schedule = useMemo(() => crewSchedule(events, today, showAll), [events, today, showAll]);
 
   const handleAssign = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -228,7 +213,7 @@ export default function TeamBookingPage() {
           </div>
           <div>
             <p className="text-xs font-medium text-gray-500">Active Shoot Bookings</p>
-            <p className="text-lg font-bold text-gray-900">{allAssignments.length}</p>
+            <p className="text-lg font-bold text-gray-900">{schedule.upcomingCount}</p>
           </div>
         </div>
         <div className="bg-white p-4 rounded-xl border border-gray-200 shadow-sm flex items-center gap-4">
@@ -255,81 +240,109 @@ export default function TeamBookingPage() {
 
       {/* Roster & Scheduled Assignments Tabs */}
       <div className="space-y-4">
-        {/* Scheduled Assignments Table */}
-        <div className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
-          <div className="p-4 border-b border-gray-100 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+        <section aria-label="Shoot assignments" className="bg-white rounded-xl border border-gray-200 shadow-sm overflow-hidden">
+          <div className="p-4 border-b border-gray-100 bg-gray-50/50 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
               <CalendarDays className="w-4 h-4 text-[#C59B27]" />
-              <h2 className="text-sm font-bold text-gray-900">Current Shoot Assignments</h2>
-              <span className="text-xs text-gray-500 font-normal">
-                ({allAssignments.length} scheduled)
+              <h2 className="text-sm font-bold text-gray-900">Shoot Assignments</h2>
+              <span className="text-xs text-gray-500">
+                {schedule.byEmployee.size} crew · {schedule.visibleCount} {schedule.visibleCount === 1 ? 'booking' : 'bookings'}
               </span>
+            </div>
+            <div className="inline-flex gap-1 rounded-lg bg-gray-100 p-1" role="group" aria-label="Assignment dates">
+              {['Upcoming', 'All dates'].map(label => {
+                const all = label === 'All dates';
+                const selected = schedule.allDates === all;
+                return (
+                  <button key={label} type="button" aria-pressed={selected} onClick={() => setShowAll(all)}
+                    className={`rounded-md px-3 py-1.5 text-xs font-semibold ${selected ? 'bg-white text-[#89630E] shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {allAssignments.length === 0 ? (
+          {loading ? (
+            <p className="p-8 text-center text-sm text-gray-500">Loading assignments…</p>
+          ) : schedule.visibleCount === 0 ? (
             <div className="py-8 text-center">
-              <p className="text-sm text-gray-500">No crew assignments recorded yet.</p>
-              <button
-                onClick={() => setShowModal(true)}
-                className="mt-2 text-xs font-semibold text-[#9A7318] hover:underline"
-              >
-                + Assign your first crew member
+              <p className="text-sm text-gray-500">
+                {schedule.total ? 'No upcoming assignments. Select All dates to see earlier bookings.' : 'No crew assignments recorded yet.'}
+              </p>
+              <button onClick={() => setShowModal(true)} className="mt-2 text-xs font-semibold text-[#9A7318] hover:underline">
+                + Assign crew
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead>
-                  <tr className="border-b border-gray-100 bg-gray-50/30 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
-                    <th className="py-3 px-4">Crew Member</th>
-                    <th className="py-3 px-4">Assigned Role</th>
-                    <th className="py-3 px-4">Shoot / Event</th>
-                    <th className="py-3 px-4">Date & Time</th>
-                    <th className="py-3 px-4">Venue</th>
-                    <th className="py-3 px-4">Notes</th>
-                    <th className="py-3 px-4 text-right">Action</th>
+            <table aria-label="Shoot schedule by crew member" className="w-full table-fixed text-left">
+              <thead className="hidden sm:table-header-group">
+                <tr className="border-b border-gray-100 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
+                  <th scope="col" className="w-44 py-3 px-4">Crew member</th>
+                  <th scope="col" className="py-3 px-4">Shoot dates &amp; assigned roles</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-200 text-xs">
+                {Array.from(schedule.byEmployee, ([id, member]) => (
+                  <tr key={id} className="align-top max-sm:block">
+                    <th scope="row" className="px-4 pt-4 sm:pb-4 max-sm:block break-words">
+                      <span className="text-sm font-semibold text-gray-900">{member.name}</span>
+                      <span className="mt-1 block font-normal text-gray-500">
+                        {member.bookings.length} {member.bookings.length === 1 ? 'booking' : 'bookings'}
+                      </span>
+                    </th>
+                    <td className="p-3 sm:px-4 max-sm:block">
+                      <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,16rem),1fr))] gap-2.5">
+                        {member.bookings.map(({ event, assignment, status }) => {
+                          const start = event.startDate.slice(0, 10);
+                          const end = event.endDate?.slice(0, 10);
+                          const date = formatDate(start + 'T00:00:00');
+                          const project = event.project?.name || event.customer?.fullName;
+                          const roles = (assignment.role || 'Crew').split(',').map(role => role.trim().replace(/_/g, ' ')).filter(Boolean);
+                          return (
+                            <li key={assignment.id} className="rounded-lg border border-gray-200 bg-gray-50/50 p-3 min-w-0 break-words">
+                              <div className="flex items-start justify-between gap-1">
+                                <div>
+                                  <p className="font-bold text-gray-900">
+                                    <time dateTime={start}>{date}</time>
+                                    {end && end !== start && <time dateTime={end}> – {formatDate(end + 'T00:00:00')}</time>}
+                                  </p>
+                                  <div className="mt-0.5 flex flex-wrap gap-x-2 text-gray-600">
+                                    {[event.startTime, event.endTime].filter(Boolean).join(' – ')}
+                                    {status !== 'Upcoming' && <span className="font-medium">{status}</span>}
+                                  </div>
+                                </div>
+                                <button type="button" className="-mt-1 -mr-1 p-1.5 text-gray-400 hover:text-red-600"
+                                  aria-label={`Unassign ${member.name} from ${event.eventName} on ${date}`}
+                                  title="Unassign from this shoot" onClick={() => handleRemoveAssignment(event.id, assignment.id)}>
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                              <p className="mt-2 font-semibold text-gray-800">{event.eventName || 'Shoot'}</p>
+                              {project && <p className="mt-0.5 text-gray-600">{project}</p>}
+                              <div className="my-2 flex flex-wrap gap-1">
+                                {roles.map(role => (
+                                  <span key={role} className="rounded-lg px-2 py-0.5 text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
+                                    {role}
+                                  </span>
+                                ))}
+                              </div>
+                              <div className="flex items-start gap-1 text-gray-600">
+                                <MapPin className="w-3.5 h-3.5 shrink-0 text-gray-400" />
+                                <span>{event.venue || event.city || 'Studio'}</span>
+                              </div>
+                              {assignment.notes && <p className="mt-2 whitespace-pre-wrap text-gray-500">{assignment.notes}</p>}
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50 text-xs">
-                  {allAssignments.map((asg) => (
-                    <tr key={asg.id} className="hover:bg-gray-50/70 transition-colors">
-                      <td className="py-3 px-4 font-semibold text-gray-900">
-                        {asg.employee?.name || 'Assigned Crew'}
-                      </td>
-                      <td className="py-3 px-4">
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200">
-                          {asg.role?.replace(/_/g, ' ') || 'CREW'}
-                        </span>
-                      </td>
-                      <td className="py-3 px-4 font-medium text-gray-800">
-                        {asg.event?.eventName || 'Shoot Event'}
-                      </td>
-                      <td className="py-3 px-4 text-gray-600">
-                        {formatDate(asg.event?.startDate)}
-                      </td>
-                      <td className="py-3 px-4 text-gray-600">
-                        {asg.event?.venue || asg.event?.city || 'Studio'}
-                      </td>
-                      <td className="py-3 px-4 text-gray-500 max-w-[160px] truncate">
-                        {asg.notes || '-'}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        <button
-                          onClick={() => handleRemoveAssignment(asg.eventId, asg.id)}
-                          className="p-1 text-gray-400 hover:text-red-600 transition-colors"
-                          title="Unassign member"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                ))}
+              </tbody>
+            </table>
           )}
-        </div>
+        </section>
 
         {/* Crew Availability Roster */}
         <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-4 space-y-4">

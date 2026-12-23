@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import CalendarPage from '../src/pages/calendar/CalendarPage';
 import TeamBookingPage from '../src/pages/team/TeamBookingPage';
+import { businessDate } from '../src/lib/finance';
 import Sidebar from '../src/components/layout/Sidebar';
 import FashionProjectsPage from '../src/pages/fashion/FashionProjectsPage';
 import SettingsPage from '../src/pages/SettingsPage';
@@ -43,7 +44,7 @@ const fashion = { id: 'fashion', name: 'Review Brand Campaign', projectType: 'FA
 const events = ['Sangeet', 'Nikasi', 'Haldi', 'Wedding', 'Reception'].map((eventName, index) => ({
   id: `event-${index}`, projectId: wedding.id, project: wedding, customer, eventName,
   eventType: 'WEDDING', startDate: date, startTime: '10:30', endTime: '18:45', status: 'UPCOMING', venue: 'Jaipur',
-  requirements: [{ role: 'Drone', count: 2 }], assignments: [{ id: 'assignment', employee: { name: 'Review Photographer' }, role: 'CANDID_PHOTOGRAPHER' }],
+  requirements: [{ role: 'Drone', count: 2 }], assignments: [{ id: `assignment-${index}`, employeeId: 'photo', employee: { id: 'photo', name: 'Review Photographer' }, role: 'CANDID_PHOTOGRAPHER' }],
 }));
 
 beforeEach(() => {
@@ -143,6 +144,50 @@ describe('reported CRM workflows', () => {
     expect(screen.getByRole('status').textContent).toContain('No deliverables match');
     await user.click(screen.getByRole('button', { name: 'Clear' }));
     expect(screen.getByText('Couple Two')).toBeTruthy();
+  });
+
+  it('groups each employee’s shoots by date and time, with roles and removal scoped to each booking', async ({ onTestFinished }) => {
+    const shoot = (id: string, eventName: string, startDate: string, startTime: string, role: string, employeeId = 'one') => ({
+      ...events[0], id, eventName, startDate, startTime, endTime: '19:00',
+      assignments: [{ id: 'assignment-' + id, employeeId, employee: { id: employeeId, name: 'Tarun' }, role }],
+    });
+    const today = businessDate();
+    const bookings = [
+      shoot('later', 'Reception', '2099-04-17', '16:00', 'EDITOR'),
+      shoot('pm', 'Sangeet', today, '15:00', 'VIDEOGRAPHER'),
+      shoot('am', 'Haldi', today, '08:00', 'CANDID_PHOTOGRAPHER, DRONE'),
+      shoot('other', 'Wedding', '2099-05-20', '16:00', 'EDITOR', 'two'),
+      shoot('past', 'Past event', '2020-01-01', '12:00', 'EDITOR'),
+      { ...shoot('cancelled', 'Cancelled event', '2099-02-02', '12:00', 'EDITOR'), status: 'CANCELLED' },
+    ];
+    vi.mocked(eventApi.getAll).mockResolvedValue(response(bookings) as any);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    onTestFinished(() => { confirm.mockRestore(); });
+    const user = userEvent.setup();
+    render(<TeamBookingPage />);
+    const table = within(await screen.findByRole('table', { name: 'Shoot schedule by crew member' }));
+    expect(table.getAllByRole('rowheader')).toHaveLength(2);
+    const row = within(table.getByText('Haldi').closest('tr')!);
+    expect(row.getAllByText('Tarun')).toHaveLength(1);
+    const cards = row.getAllByRole('listitem');
+    expect(cards).toHaveLength(3);
+    expect(within(cards[0]).getByText('CANDID PHOTOGRAPHER')).toBeTruthy();
+    expect(within(cards[0]).getByText('DRONE')).toBeTruthy();
+    expect(cards[0].textContent).toContain('08:00 – 19:00');
+    expect(within(cards[1]).getByText('Sangeet')).toBeTruthy();
+    expect(within(cards[1]).getByText('VIDEOGRAPHER')).toBeTruthy();
+    expect(within(cards[2]).getByText('Reception')).toBeTruthy();
+    expect(table.queryByText('Past event')).toBeNull();
+    expect(table.queryByText('Cancelled event')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'All dates' }));
+    expect(row.getByText('Past event')).toBeTruthy();
+    expect(row.getByText('Cancelled event')).toBeTruthy();
+    vi.mocked(eventApi.getAll).mockResolvedValue(response(bookings.filter(b => b.id !== 'pm')) as any);
+    await user.click(row.getByRole('button', { name: /Unassign Tarun from Sangeet/ }));
+    expect(eventApi.removeAssignment).toHaveBeenCalledWith('pm', 'assignment-pm');
+    await waitFor(() => expect(row.queryByText('Sangeet')).toBeNull());
+    expect(row.getByText('Haldi')).toBeTruthy();
+    expect(row.getByText('Reception')).toBeTruthy();
   });
 
   it('clears a deleted project and event from an open crew picker while keeping standalone events', async () => {
