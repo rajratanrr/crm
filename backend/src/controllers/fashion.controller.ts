@@ -641,12 +641,15 @@ export const getBookings = asyncHandler(async (req: Request, res: Response) => {
 async function bookingLinks(body: { customerId?: string; projectId?: string }, current?: { customerId: string | null; projectId: string | null }) {
   const customerId = body.customerId === undefined ? current?.customerId ?? null : body.customerId || null;
   const projectId = body.projectId === undefined ? current?.projectId ?? null : body.projectId || null;
-  if (!projectId) return { customerId, projectId: null };
+  if (!projectId || (body.customerId !== undefined && !customerId)) return { customerId, projectId: null };
   const project = await prisma.project.findUnique({ where: { id: projectId }, select: { customerId: true } });
+  // Old open tabs submit a hidden first project. The chosen renter takes precedence
+  // over a stale or unrelated shoot on both create and edit.
+  if (body.customerId !== undefined && project?.customerId !== customerId) return { customerId, projectId: null };
   if (!project) throw ApiError.badRequest('Linked shoot not found');
-  if ((customerId && project.customerId !== customerId) || (body.customerId !== undefined && !customerId)) {
+  if (customerId && project.customerId !== customerId) {
     if (body.projectId === undefined) return { customerId, projectId: null };
-    throw ApiError.badRequest('Choose a shoot belonging to the selected rental client or select Rental only.');
+    throw ApiError.badRequest('This shoot belongs to a different rental client.');
   }
   return { customerId, projectId };
 }

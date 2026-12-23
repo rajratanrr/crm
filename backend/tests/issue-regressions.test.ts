@@ -278,18 +278,45 @@ test('calendar merges fashion shoots and rentals, uses project names, and does n
   assert.equal(buildCalendarItems([...events, { id: 'fashion-event', projectId: 'f1', startDate: '2026-12-22' }], bookings, projects).length, 7);
 });
 
+test('old rental forms save the selected renter without the hidden first campaign in either bay', async () => {
+  const other = await customer();
+  const renter = await customer();
+  const project = await api('/projects', 'POST', { name: 'First campaign', customerId: other.id, projectType: 'FASHION' }, token, 201);
+  for (const slot of [
+    { studioBay: '2nd Floor', date: '2026-12-24', cost: null },
+    { studioBay: 'Meraki', date: '2026-12-30', cost: 5000 },
+  ]) {
+    const form = {
+      ...slot, customerId: renter.id, projectId: project.id, startTime: '09:00 AM', endTime: '06:00 PM',
+      bookedBy: '', purpose: '', notes: '', status: 'CONFIRMED',
+    };
+    const saved = await api('/bookings', 'POST', form, token, 201);
+    assert.equal(saved.customer.id, renter.id);
+    assert.equal(saved.projectId, null);
+    const edited = await api('/bookings/' + saved.id, 'PUT', { ...form, purpose: 'Studio rental' });
+    assert.equal(edited.project, null);
+    const row = await prisma.studioBooking.findUniqueOrThrow({ where: { id: saved.id } });
+    assert.equal(row.customerId, renter.id);
+    assert.equal(row.projectId, null);
+    assert.equal(row.studioBay, slot.studioBay);
+    assert.equal(row.date.toISOString().slice(0, 10), slot.date);
+    assert.equal(row.cost === null ? null : Number(row.cost), slot.cost);
+    assert.equal(row.purpose, 'Studio rental');
+  }
+});
+
 test('rentals stay with the chosen client across saves, cross-client edits and unrelated project deletion', async () => {
   const first = await customer();
   const renter = await customer();
   const project = await api('/projects', 'POST', { name: 'Unrelated campaign', customerId: first.id, projectType: 'FASHION' }, token, 201);
   const slot = { studioBay: '2nd Floor', date: '2026-12-25', customerId: renter.id };
-  await api('/bookings', 'POST', { ...slot, projectId: project.id }, token, 400);
   const rental = await api('/bookings', 'POST', slot, token, 201);
   assert.equal(rental.customer.id, renter.id);
   assert.equal(rental.projectId, null);
   const path = '/bookings/' + rental.id;
   await api(path, 'PUT', { projectId: project.id }, token, 400);
-  await api(path, 'PUT', { customerId: first.id, projectId: project.id });
+  const linked = await api(path, 'PUT', { customerId: first.id, projectId: project.id });
+  assert.equal(linked.project.id, project.id);
   const changed = await api(path, 'PUT', { customerId: renter.id });
   assert.equal(changed.customer.id, renter.id);
   assert.equal(changed.projectId, null);

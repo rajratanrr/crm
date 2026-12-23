@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { Toaster } from 'react-hot-toast';
 import CalendarPage from '../src/pages/calendar/CalendarPage';
 import TeamBookingPage from '../src/pages/team/TeamBookingPage';
 import FashionBookingsPage from '../src/pages/fashion/FashionBookingsPage';
@@ -182,6 +183,22 @@ describe('reported CRM workflows', () => {
     await user.click(screen.getByRole('button', { name: 'Edit rental for Test Renter' }));
     await user.click(screen.getByRole('button', { name: 'Save Booking' }));
     expect(bookingApi.update).toHaveBeenCalledWith(existing.id, expect.objectContaining({ customerId: renter.id, projectId: null }));
+  });
+
+  it('tells the user when a chosen shoot became unavailable but the rental was saved', async ({ onTestFinished }) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    vi.mocked(projectApi.getAll).mockResolvedValue(response([fashion]) as any);
+    vi.mocked(bookingApi.create).mockResolvedValue(response({ customerId: customer.id, projectId: null }) as any);
+    const user = userEvent.setup();
+    render(<MemoryRouter><Toaster /><FashionBookingsPage /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: 'Book this day' }));
+    await user.selectOptions(screen.getByLabelText('Client / Brand'), customer.id);
+    await user.selectOptions(screen.getByLabelText('Linked shoot (optional)'), fashion.id);
+    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
+    expect(bookingApi.create).toHaveBeenCalledWith(expect.objectContaining({ customerId: customer.id, projectId: fashion.id }));
+    expect(await screen.findByText(/Rental saved without a shoot/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save Booking' })).toBeNull();
   });
 
   it('saves GST, reloads the saved checkbox and keeps the entered base amount unchanged', async () => {

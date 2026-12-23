@@ -131,12 +131,17 @@ export default function FashionBookingsPage() {
     e.preventDefault();
     if (!form.studioBay || !form.date) { toast.error('Studio Bay and Date are required'); return; }
     try {
-      if (editingBooking) {
-        await bookingApi.update(editingBooking.id, { ...form, cost: form.cost ? Number(form.cost) : null, projectId: form.projectId || null, customerId: form.customerId || null });
-        toast.success('Booking updated');
+      const payload = {
+        ...form, cost: form.cost ? Number(form.cost) : null,
+        projectId: form.projectId || null, customerId: form.customerId || null,
+      };
+      const response = editingBooking
+        ? await bookingApi.update(editingBooking.id, payload)
+        : await bookingApi.create(payload);
+      if (payload.projectId && !response.data.data.projectId) {
+        toast('Rental saved without a shoot. The selected shoot is no longer available for this client.');
       } else {
-        await bookingApi.create({ ...form, cost: form.cost ? Number(form.cost) : null, projectId: form.projectId || null, customerId: form.customerId || null });
-        toast.success('Booking confirmed');
+        toast.success(editingBooking ? 'Booking updated' : 'Booking confirmed');
       }
       setIsModalOpen(false);
       load();
