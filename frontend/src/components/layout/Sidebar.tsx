@@ -17,6 +17,7 @@ import {
   ListChecks,
   Calendar,
   UsersRound,
+  ShieldCheck,
   ClipboardList,
   ChartNoAxesCombined,
   Settings,
@@ -87,6 +88,7 @@ const navigationSections = [
   {
     section: 'SETTINGS',
     items: [
+      { label: 'Employee access', route: '/employee-access', icon: ShieldCheck },
       { label: 'Business Settings', route: '/settings', icon: Settings },
     ],
   },

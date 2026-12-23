@@ -175,6 +175,10 @@ export const useStore = create((set, get) => ({
   fetchFromDb: async () => {
     // Prevent concurrent fetches
     if (get().isSyncing || !localStorage.getItem('token')) return;
+    // Employee views fetch only their scoped workspace. Never start owner sync there.
+    try {
+      if (JSON.parse(localStorage.getItem('user') || 'null')?.role !== 'OWNER') return;
+    } catch { return; }
     try {
       set({ isSyncing: true });
       const [customersRes, projectsRes, leadsRes, paymentsRes, teamRes] = await Promise.all([

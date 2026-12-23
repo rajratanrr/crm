@@ -138,80 +138,7 @@ const paymentInclude = {
 async function writePayment(body: Record<string, any>, id?: string) {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await prisma.$transaction(async tx => {
-        const current = id ? await tx.payment.findUnique({ where: { id } }) : null;
-        if (id && !current) throw ApiError.notFound('Payment not found');
-        const customerId = body.customerId ?? current?.customerId;
-        if (!customerId || (current && current.customerId !== customerId)) {
-          throw ApiError.badRequest('Select the original client for this payment');
-        }
-        const client = await tx.customer.findUnique({
-          where: { id: customerId },
-          select: { ...accountSelect, payments: { ...accountFields.payments, where: id ? { id: { not: id } } : {} } },
-        });
-        if (!client) throw ApiError.badRequest('Customer not found');
-
-        let projectId = body.projectId !== undefined ? body.projectId || null : current?.projectId || null;
-        const projectChanged = current && projectId !== current.projectId;
-        let contractId = body.contractId !== undefined ? body.contractId || null : projectChanged ? null : current?.contractId || null;
-        const contract = client.contracts.find(c => c.id === contractId);
-        if (contractId && (!contract || (projectId && projectId !== contract.projectId))) {
-          throw ApiError.badRequest('The contract does not belong to the selected client and project');
-        }
-        projectId = projectId || contract?.projectId || null;
-        const project = client.projects.find(p => p.id === projectId);
-        if (projectId && !project) throw ApiError.badRequest('The project does not belong to this client');
-        if (project && !contractId) {
-          const linked = client.contracts.filter(c => c.projectId === projectId && c.status !== 'CANCELLED');
-          if (linked.length === 1) contractId = linked[0].id;
-        }
-        const domain: BusinessDomain = project?.projectType || (contract ? client.clientType : body.domain ?? current?.domain ?? client.clientType);
-        if (!validDomain(domain)) throw ApiError.badRequest('Invalid payment domain');
-
-        const amount = money(body.amount === undefined ? current?.amount.toString() : body.amount, 'Payment amount', true);
-        const paymentMethod: PaymentMethod = body.paymentMethod ?? current?.paymentMethod ?? 'UPI';
-        const paymentType: PaymentType = body.paymentType ?? current?.paymentType ?? (body.paymentStatus === 'DONE' ? 'INSTALLMENT' : 'ADVANCE');
-        const paymentStatus: PaymentStatus = body.paymentStatus === undefined
-          ? (current ? current.paymentStatus : paymentType === 'ADVANCE' ? 'ADVANCE' : 'DONE') : body.paymentStatus;
-        if (!Object.values(PaymentMethod).includes(paymentMethod) || !Object.values(PaymentType).includes(paymentType) ||
-            (!(current && body.paymentStatus === undefined && paymentStatus == null) && !Object.values(PaymentStatus).includes(paymentStatus))) {
-          throw ApiError.badRequest('Invalid payment method, type or status');
-        }
-        const paymentDate = body.paymentDate === undefined ? current?.paymentDate ?? new Date(businessDate()) : new Date(body.paymentDate);
-        if (!Number.isFinite(paymentDate.getTime()) || body.paymentDate === null) throw ApiError.badRequest('Invalid payment date');
-
-        const group = accountBalance(client, domain).byDomain[0];
-        const sameScope = current && current.projectId === projectId && current.contractId === contractId && current.domain === domain;
-        const delta = receiptPaise({ amount, paymentType, paymentStatus });
-        const old = sameScope ? receiptPaise(current) : 0;
-        const linkedIds = new Set(client.contracts.filter(c => c.projectId === projectId).map(c => c.id));
-        const prior = project ? receivedPaise(group.payments.filter(p => p.projectId === projectId ||
-          (!p.projectId && linkedIds.has(p.contractId)))) : contract
-          ? receivedPaise(group.payments.filter(p => p.contractId === contractId)) : group.direct;
-        const price = project ? projectPrice(project) : contract ? paise(contract.finalAmount) : group.billed;
-        if (delta > 0 && delta > old) {
-          if (project?.status === 'CANCELLED' || contract?.status === 'CANCELLED') {
-            throw ApiError.badRequest('Cannot collect against a cancelled booking');
-          }
-          const open = project || contract ? Math.max(0, price - prior) : group.due;
-          const available = group.billed > 0 ? Math.min(open, group.due) : open;
-          if ((price > 0 || group.billed > 0) && delta > available) {
-            throw ApiError.badRequest('Payment exceeds the remaining balance of ₹' + rupees(available));
-          }
-        }
-        if (delta < 0 && delta < old && -delta > prior) {
-          throw ApiError.badRequest('Refund exceeds the amount received for this booking');
-        }
-
-        const data = {
-          customerId, projectId, contractId, domain, amount, paymentMethod, paymentType, paymentStatus, paymentDate,
-          transactionId: body.transactionId === undefined ? current?.transactionId : body.transactionId || null,
-          reference: body.reference === undefined ? current?.reference : body.reference || null,
-          notes: body.notes === undefined ? current?.notes : body.notes || null,
-        };
-        return id ? tx.payment.update({ where: { id }, data, include: paymentInclude })
-          : tx.payment.create({ data, include: paymentInclude });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      return await prisma.$transaction(tx => savePayment(tx, body, id), { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
     } catch (error) {
       if (error.code !== 'P2034') throw error;
       if (attempt >= 2) throw ApiError.conflict('The balance changed. Refresh and try again.');
@@ -238,3 +165,78 @@ export const deletePayment = asyncHandler(async (req: Request, res: Response) =>
   await prisma.payment.delete({ where: { id } });
   res.json({ success: true, message: 'Payment deleted successfully' });
 });
+
+export async function savePayment(tx: Prisma.TransactionClient, body: Record<string, any>, id?: string) {
+  const current = id ? await tx.payment.findUnique({ where: { id } }) : null;
+  if (id && !current) throw ApiError.notFound('Payment not found');
+  const customerId = body.customerId ?? current?.customerId;
+  if (!customerId || (current && current.customerId !== customerId)) {
+    throw ApiError.badRequest('Select the original client for this payment');
+  }
+  const client = await tx.customer.findUnique({
+    where: { id: customerId },
+    select: { ...accountSelect, payments: { ...accountFields.payments, where: id ? { id: { not: id } } : {} } },
+  });
+  if (!client) throw ApiError.badRequest('Customer not found');
+
+  let projectId = body.projectId !== undefined ? body.projectId || null : current?.projectId || null;
+  const projectChanged = current && projectId !== current.projectId;
+  let contractId = body.contractId !== undefined ? body.contractId || null : projectChanged ? null : current?.contractId || null;
+  const contract = client.contracts.find(c => c.id === contractId);
+  if (contractId && (!contract || (projectId && projectId !== contract.projectId))) {
+    throw ApiError.badRequest('The contract does not belong to the selected client and project');
+  }
+  projectId = projectId || contract?.projectId || null;
+  const project = client.projects.find(p => p.id === projectId);
+  if (projectId && !project) throw ApiError.badRequest('The project does not belong to this client');
+  if (project && !contractId) {
+    const linked = client.contracts.filter(c => c.projectId === projectId && c.status !== 'CANCELLED');
+    if (linked.length === 1) contractId = linked[0].id;
+  }
+  const domain: BusinessDomain = project?.projectType || (contract ? client.clientType : body.domain ?? current?.domain ?? client.clientType);
+  if (!validDomain(domain)) throw ApiError.badRequest('Invalid payment domain');
+
+  const amount = money(body.amount === undefined ? current?.amount.toString() : body.amount, 'Payment amount', true);
+  const paymentMethod: PaymentMethod = body.paymentMethod ?? current?.paymentMethod ?? 'UPI';
+  const paymentType: PaymentType = body.paymentType ?? current?.paymentType ?? (body.paymentStatus === 'DONE' ? 'INSTALLMENT' : 'ADVANCE');
+  const paymentStatus: PaymentStatus = body.paymentStatus === undefined
+    ? (current ? current.paymentStatus : paymentType === 'ADVANCE' ? 'ADVANCE' : 'DONE') : body.paymentStatus;
+  if (!Object.values(PaymentMethod).includes(paymentMethod) || !Object.values(PaymentType).includes(paymentType) ||
+      (!(current && body.paymentStatus === undefined && paymentStatus == null) && !Object.values(PaymentStatus).includes(paymentStatus))) {
+    throw ApiError.badRequest('Invalid payment method, type or status');
+  }
+  const paymentDate = body.paymentDate === undefined ? current?.paymentDate ?? new Date(businessDate()) : new Date(body.paymentDate);
+  if (!Number.isFinite(paymentDate.getTime()) || body.paymentDate === null) throw ApiError.badRequest('Invalid payment date');
+
+  const group = accountBalance(client, domain).byDomain[0];
+  const sameScope = current && current.projectId === projectId && current.contractId === contractId && current.domain === domain;
+  const delta = receiptPaise({ amount, paymentType, paymentStatus });
+  const old = sameScope ? receiptPaise(current) : 0;
+  const linkedIds = new Set(client.contracts.filter(c => c.projectId === projectId).map(c => c.id));
+  const prior = project ? receivedPaise(group.payments.filter(p => p.projectId === projectId ||
+    (!p.projectId && linkedIds.has(p.contractId)))) : contract
+    ? receivedPaise(group.payments.filter(p => p.contractId === contractId)) : group.direct;
+  const price = project ? projectPrice(project) : contract ? paise(contract.finalAmount) : group.billed;
+  if (delta > 0 && delta > old) {
+    if (project?.status === 'CANCELLED' || contract?.status === 'CANCELLED') {
+      throw ApiError.badRequest('Cannot collect against a cancelled booking');
+    }
+    const open = project || contract ? Math.max(0, price - prior) : group.due;
+    const available = group.billed > 0 ? Math.min(open, group.due) : open;
+    if ((price > 0 || group.billed > 0) && delta > available) {
+      throw ApiError.badRequest('Payment exceeds the remaining balance of ₹' + rupees(available));
+    }
+  }
+  if (delta < 0 && delta < old && -delta > prior) {
+    throw ApiError.badRequest('Refund exceeds the amount received for this booking');
+  }
+
+  const data = {
+    customerId, projectId, contractId, domain, amount, paymentMethod, paymentType, paymentStatus, paymentDate,
+    transactionId: body.transactionId === undefined ? current?.transactionId : body.transactionId || null,
+    reference: body.reference === undefined ? current?.reference : body.reference || null,
+    notes: body.notes === undefined ? current?.notes : body.notes || null,
+  };
+  return id ? tx.payment.update({ where: { id }, data, include: paymentInclude })
+    : tx.payment.create({ data, include: paymentInclude });
+}

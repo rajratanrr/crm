@@ -1,4 +1,5 @@
-import { prisma } from "../lib/prisma";
+import { atomic, log, toggleAccount, verifyFactor } from '../access/security';
+import { prisma } from '../lib/prisma';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
@@ -9,8 +10,8 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
 import { AuthRequest } from '../middleware/auth';
 
-const signToken = (userId: string, role: string): string => {
-  return jwt.sign({ userId, role }, config.jwtSecret, {
+export const signToken = (userId: string, role: string, version: number): string => {
+  return jwt.sign({ userId, role, version }, config.jwtSecret, {
     algorithm: 'HS256',
     expiresIn: '7d' as any,
   });
@@ -27,9 +28,11 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
   const isMatch = await bcrypt.compare(password, user.passwordHash);
   if (!isMatch) throw ApiError.unauthorized('Invalid email or password');
 
-  if (!user.isActive) throw ApiError.forbidden('Account has been deactivated. Please contact an administrator.');
+  if (!user.isActive)
+    throw ApiError.forbidden('Account has been deactivated. Please contact an administrator.');
 
-  const token = signToken(user.id, user.role);
+  const version = user.role === 'OWNER' ? await verifyFactor(user, req.body.code) : user.sessionVersion;
+  const token = signToken(user.id, user.role, version);
 
   res.json({
     success: true,
@@ -44,24 +47,9 @@ export const register = asyncHandler(async (req: AuthRequest, res: Response) => 
   const { name, email, password, role = UserRole.SALES, phone } = req.body;
   if (!name || !email || !password) throw ApiError.badRequest('Name, email, and password are required');
 
-  const userCount = await prisma.user.count();
-
-  // If users already exist in the database, ONLY an authenticated OWNER or MANAGER can register new accounts
-  if (userCount > 0) {
-    if (!req.user || (req.user.role !== 'OWNER' && req.user.role !== 'MANAGER')) {
-      throw ApiError.forbidden('Registration is restricted. Only Owners or Managers can add new user accounts.');
-    }
-  }
-
-  // Validate role against UserRole enum
-  const validRoles = Object.values(UserRole);
-  const assignedRole = validRoles.includes(role as UserRole) ? (role as UserRole) : UserRole.SALES;
-
-  // Prevent non-owners from creating OWNER accounts
-  if (assignedRole === UserRole.OWNER && userCount > 0 && req.user?.role !== 'OWNER') {
-    throw ApiError.forbidden('Only an existing Owner can grant the OWNER role');
-  }
-
+  if (req.user?.role !== 'OWNER' || role === 'OWNER')
+    throw ApiError.forbidden('Only owners can register staff logins.');
+  const assignedRole = role as UserRole;
   const normalizedEmail = String(email).toLowerCase().trim();
   const existing = await prisma.user.findUnique({ where: { email: normalizedEmail } });
   if (existing) throw ApiError.conflict('Email already registered');
@@ -73,19 +61,22 @@ export const register = asyncHandler(async (req: AuthRequest, res: Response) => 
 
   const passwordHash = await bcrypt.hash(password, 12);
 
-  const user = await prisma.user.create({
-    data: {
-      name: String(name).trim(),
-      email: normalizedEmail,
-      passwordHash,
-      role: assignedRole,
-      phone: phone ? String(phone).trim() : null,
-    },
-    select: { id: true, name: true, email: true, role: true, phone: true, isActive: true, createdAt: true },
-  });
+  const user = await atomic(async (tx) => {
+    const created = await tx.user.create({
+      data: {
+        name: String(name).trim(),
+        email: normalizedEmail,
+        passwordHash,
+        role: assignedRole,
+        phone: phone ? String(phone).trim() : null,
+      },
+      select: { id: true, name: true, email: true, role: true, phone: true, isActive: true, createdAt: true },
+    });
 
-  const token = signToken(user.id, user.role);
-  res.status(201).json({ success: true, data: { token, user } });
+    await log(tx, req.user!, created.name, 'Created login', { userId: created.id });
+    return created;
+  });
+  res.status(201).json({ success: true, data: { user } });
 });
 
 export const getMe = asyncHandler(async (req: AuthRequest, res: Response) => {
@@ -106,54 +97,26 @@ export const getUsers = asyncHandler(async (_req: Request, res: Response) => {
 });
 
 export const toggleUserStatus = asyncHandler(async (req: AuthRequest, res: Response) => {
-  const id = req.params.id as string;
-  const user = await prisma.user.findUnique({ where: { id } });
-  if (!user) throw ApiError.notFound('User not found');
-
-  if (user.role === UserRole.OWNER && req.user?.role !== 'OWNER') {
-    throw ApiError.forbidden('Only an Owner can change Owner login access');
-  }
-
-  // Prevent deactivating own account
-  if (req.user?.id === id) {
-    throw ApiError.badRequest('You cannot deactivate your own account');
-  }
-
-  // Prevent deactivating the last active OWNER
-  if (user.role === UserRole.OWNER && user.isActive) {
-    const ownerCount = await prisma.user.count({ where: { role: UserRole.OWNER, isActive: true } });
-    if (ownerCount <= 1) {
-      throw ApiError.forbidden('Cannot deactivate the only active Owner account');
-    }
-  }
-
-  const updated = await prisma.user.update({
-    where: { id },
-    data: { isActive: !user.isActive },
-    select: { id: true, name: true, email: true, role: true, phone: true, isActive: true },
-  });
-  res.json({ success: true, data: updated });
+  const user = await toggleAccount(req.user!, req.params.id as string);
+  res.json({ success: true, data: user });
 });
 
 export const deleteUser = asyncHandler(async (req: AuthRequest, res: Response) => {
   const id = req.params.id as string;
-  if (req.user?.id === id) throw ApiError.badRequest('Cannot delete your own account');
-
-  const user = await prisma.user.findUnique({ where: { id } });
-  if (!user) throw ApiError.notFound('User not found');
-
-  // Prevent deleting the last active OWNER
-  if (user.role === UserRole.OWNER) {
-    const ownerCount = await prisma.user.count({ where: { role: UserRole.OWNER } });
-    if (ownerCount <= 1) {
-      throw ApiError.forbidden('Cannot delete the only Owner account');
-    }
-  }
-
-  await prisma.user.delete({ where: { id } });
+  await atomic(async (tx) => {
+    const user = await tx.user.findUnique({ where: { id } });
+    if (!user) throw ApiError.notFound('User not found');
+    if (user.role === 'OWNER') throw ApiError.forbidden('Owner accounts cannot be deleted here.');
+    await tx.user.delete({ where: { id } });
+    await log(tx, req.user!, user.name, 'Removed login', { userId: id });
+  });
   res.json({ success: true, message: 'User deleted successfully' });
 });
 
-export const logout = asyncHandler(async (_req: Request, res: Response) => {
-  res.json({ success: true, message: 'Logged out successfully' });
+export const logout = asyncHandler(async (req: AuthRequest, res: Response) => {
+  await prisma.user.updateMany({
+    where: { id: req.user!.id, sessionVersion: req.user!.sessionVersion },
+    data: { sessionVersion: { increment: 1 } },
+  });
+  res.json({ success: true, message: 'Signed out on all devices' });
 });

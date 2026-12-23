@@ -19,7 +19,7 @@ test('finance API reconciles bookings, status changes, reports, invoices and con
   const user = await prisma.user.create({ data: {
     email: 'test@example.invalid', name: 'Test', passwordHash: 'disabled', role: 'OWNER',
   } });
-  const token = jwt.sign({ userId: user.id }, process.env.JWT_SECRET!, { expiresIn: '5m' });
+  const token = jwt.sign({ userId: user.id, version: user.sessionVersion, role: user.role }, process.env.JWT_SECRET!, { expiresIn: '5m' });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => { server.close(); });

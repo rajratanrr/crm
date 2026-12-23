@@ -78,6 +78,7 @@ describe('reported CRM workflows', () => {
       data: { pagination: { pages: 2 }, data: [{ id: String(page), projectId: wedding.id, domain: 'WEDDING', amount: 500, paymentStatus: 'DONE' }] },
     }) as any);
     localStorage.setItem('token', 'test-session');
+    localStorage.setItem('user', JSON.stringify(state.user));
     try {
       await useStore.getState().fetchFromDb();
       const { projects, clients, payments } = useStore.getState();
@@ -87,6 +88,22 @@ describe('reported CRM workflows', () => {
       expect(payments).toHaveLength(2);
     } finally {
       localStorage.removeItem('token');
+      localStorage.removeItem('user');
+    }
+  });
+
+  it('never starts the wedding owner sync on a staff session', async () => {
+    const { useStore } = await vi.importActual<any>('../src/wedding/store');
+    localStorage.setItem('token', 'test-session');
+    localStorage.setItem('user', JSON.stringify({ ...state.user, role: 'MANAGER' }));
+    try {
+      await useStore.getState().fetchFromDb();
+      expect(customerApi.getAll).not.toHaveBeenCalled();
+      expect(projectApi.getAll).not.toHaveBeenCalled();
+      expect(paymentApi.getAll).not.toHaveBeenCalled();
+    } finally {
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
     }
   });
 

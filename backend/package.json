@@ -12,7 +12,7 @@
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
     "db:reset": "prisma migrate reset",
-    "db:upgrade": "prisma db execute --file prisma/changes/20261222_issue_fixes.sql --schema prisma/schema.prisma && prisma db execute --file prisma/changes/20261223_project_events.sql --schema prisma/schema.prisma",
+    "db:upgrade": "prisma db execute --file prisma/changes/20261222_issue_fixes.sql --schema prisma/schema.prisma && prisma db execute --file prisma/changes/20261223_project_events.sql --schema prisma/schema.prisma && prisma db execute --file prisma/changes/20261223_access.sql --schema prisma/schema.prisma",
     "prestart": "npm run db:upgrade",
     "predev": "npm run db:upgrade",
     "test": "tsx --test tests/*.test.ts"
@@ -37,6 +37,7 @@
     "helmet": "^8.3.0",
     "hpp": "^0.2.3",
     "jsonwebtoken": "^9.0.2",
+    "otpauth": "^9.6.0",
     "prisma": "^6.1.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",

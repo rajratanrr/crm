@@ -7,6 +7,7 @@ import toast from "react-hot-toast";
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
@@ -16,13 +17,12 @@ export default function LoginPage() {
     e.preventDefault();
     setLoading(true);
     try {
-      await login(email.trim(), password);
+      await login(email.trim(), password, code.trim() || undefined);
       toast.success("Welcome back!");
       navigate("/dashboard");
     } catch (err: any) {
       const msg = err.response?.data?.message || err.message || "Login failed. Please check your credentials.";
       toast.error(msg);
-      console.error("Login error:", err);
     } finally {
       setLoading(false);
     }
@@ -71,6 +71,10 @@ export default function LoginPage() {
               </button>
             </div>
           </div>
+          <label className="block text-xs font-medium text-gray-700">
+            Authenticator or recovery code
+            <input className="input mt-1" autoComplete="one-time-code" value={code} maxLength={32} placeholder="For enrolled owners only" onChange={e=>setCode(e.target.value)}/>
+          </label>
           <button
             type="submit"
             disabled={loading}
@@ -78,18 +82,6 @@ export default function LoginPage() {
           >
             {loading ? "Signing in..." : "Sign In to Studio"}
           </button>
-          <div className="text-center pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                setEmail("admin@studio.com");
-                setPassword("REDACTED_SEED_PASSWORD_2");
-              }}
-              className="text-[11px] text-gray-500 hover:text-[#C59B27] bg-gray-50 hover:bg-amber-50/50 px-3 py-1.5 rounded-full border border-gray-200 transition-colors cursor-pointer inline-flex items-center gap-1"
-            >
-              Demo: <strong className="font-semibold text-gray-700">admin@studio.com</strong> / REDACTED_SEED_PASSWORD_2 <span className="text-[10px] text-[#C59B27] ml-1">(click to fill)</span>
-            </button>
-          </div>
         </form>
       </div>
     </div>

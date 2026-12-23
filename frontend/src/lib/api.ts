@@ -27,13 +27,20 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    const token = localStorage.getItem('token');
+    const isLoginRequest = error.config?.url?.includes('/auth/login');
+    // A delayed response from an old login must not sign out a newer session.
+    if (
+      error.response?.status === 401 &&
+      !isLoginRequest &&
+      token &&
+      error.config?.headers?.Authorization === `Bearer ${token}`
+    ) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      const isLoginRequest = error.config?.url?.includes('/auth/login');
       const isAlreadyOnLoginPage = typeof window !== 'undefined' && window.location.pathname === '/login';
-      if (!isLoginRequest && !isAlreadyOnLoginPage) {
-        window.location.href = '/login';
+      if (!isAlreadyOnLoginPage) {
+        window.location.replace('/login');
       }
     }
     return Promise.reject(error);

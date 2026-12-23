@@ -22,17 +22,17 @@ import Modal from '../components/ui/Modal';
 import toast from 'react-hot-toast';
 
 const roles = [
-  { value: 'MANAGER', label: 'Studio Manager', desc: 'Full operational access to shoots, clients & teams' },
-  { value: 'PHOTOGRAPHER', label: 'Lead Photographer', desc: 'Shoot schedules, client details & deliverables' },
-  { value: 'VIDEOGRAPHER', label: 'Videographer / Cinematographer', desc: 'Events, shoot assignments & video assets' },
-  { value: 'EDITOR', label: 'Editor / Retoucher', desc: 'Post-production tasks, lookbooks & albums' },
-  { value: 'SALES', label: 'Sales & Client Relations', desc: 'Leads, customer onboarding & packages' },
-  { value: 'ACCOUNTANT', label: 'Finance & Accounts', desc: 'Payments, invoices & studio expenses' },
+  { value: 'MANAGER', label: 'Studio Manager', desc: 'Starts locked until reviewed in Employee access' },
+  { value: 'PHOTOGRAPHER', label: 'Lead Photographer', desc: 'Starts locked until reviewed in Employee access' },
+  { value: 'VIDEOGRAPHER', label: 'Videographer / Cinematographer', desc: 'Starts locked until reviewed in Employee access' },
+  { value: 'EDITOR', label: 'Editor / Retoucher', desc: 'Starts locked until reviewed in Employee access' },
+  { value: 'SALES', label: 'Sales & Client Relations', desc: 'Starts locked until reviewed in Employee access' },
+  { value: 'ACCOUNTANT', label: 'Finance & Accounts', desc: 'Starts locked until reviewed in Employee access' },
 ];
 
 export default function SettingsPage() {
   const { user: currentUser } = useAuth();
-  const canManageUsers = currentUser?.role === 'OWNER' || currentUser?.role === 'MANAGER';
+  const canManageUsers = currentUser?.role === 'OWNER';
   const loginUrl = new URL('/login', window.location.origin).href;
   const [creating, setCreating] = useState(false);
   const [users, setUsers] = useState<any[]>([]);
@@ -80,7 +80,7 @@ export default function SettingsPage() {
     setCreating(true);
     try {
       await userAccountApi.create(form);
-      toast.success(`Account created for ${form.name}!`);
+      toast.success(`Account created for ${form.name}. Review Employee access next.`);
       setCreatedCredentials({ email: form.email, pass: form.password, name: form.name });
       setShowModal(false);
       setForm({ name: '', email: '', password: '', role: 'PHOTOGRAPHER', phone: '' });
@@ -140,6 +140,7 @@ export default function SettingsPage() {
         </p>
       </div>
 
+      <a href="/employee-access" className="block rounded-xl bg-pink-50 border border-pink-100 p-4 text-pink-800 font-semibold">Employee access → <span className="text-sm font-normal">Link logins, choose permissions and set up two-step sign-in</span></a>
       {/* Profile Overview Card */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -282,7 +283,7 @@ export default function SettingsPage() {
                       <td className="py-3 px-4">
                         <button
                           onClick={() => !isCurrent && handleToggle(u.id)}
-                          disabled={isCurrent || (u.role === 'OWNER' && currentUser?.role !== 'OWNER')}
+                          disabled={isCurrent || u.role === 'OWNER'}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold transition-all ${
                             u.isActive
                               ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
@@ -299,7 +300,7 @@ export default function SettingsPage() {
                         </button>
                       </td>
                       <td className="py-3 px-4 text-right">
-                        {!isCurrent && currentUser?.role === 'OWNER' && (
+                        {!isCurrent && u.role !== 'OWNER' && currentUser?.role === 'OWNER' && (
                           <button
                             onClick={() => handleDelete(u.id, u.name)}
                             className="p-1 text-gray-400 hover:text-red-600 transition-colors"
@@ -327,13 +328,13 @@ export default function SettingsPage() {
         <ol className="list-decimal list-inside space-y-1 text-amber-800/90 pl-1 leading-relaxed">
           <li>Click <strong>"Add Employee Login"</strong> above and fill in their name, email, role, and a secure password.</li>
           <li>The employee can then go directly to <strong>{loginUrl}</strong> in their web browser.</li>
-          <li>They enter the email and password you created to sign in and immediately access the CRM.</li>
-          <li>You can deactivate or remove any account at any time from this table.</li>
+          <li>In Employee access, link the login to a crew profile, set permissions and review the draft before activating access.</li>
+          <li>You can pause staff logins here without deleting their bookings.</li>
         </ol>
       </div>
 
       </>}
-      {!canManageUsers && <p className="text-sm text-gray-500">An owner or manager can manage employee login accounts.</p>}
+      {!canManageUsers && <p className="text-sm text-gray-500">Only an owner can manage employee login accounts.</p>}
       {/* Modal: Create Employee Account */}
       <Modal isOpen={showModal} onClose={() => setShowModal(false)} title="Create Employee Login Account" size="md">
         <form onSubmit={handleCreateUser} className="space-y-4">

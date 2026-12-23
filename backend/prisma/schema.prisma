@@ -211,6 +211,10 @@ enum AttendanceStatus {
 // ─── MODELS ──────────────────────────────────────────
 
 model User {
+  sessionVersion Int @default(0)
+  accessProfile  AccessProfile?
+  ownerFactor    OwnerFactor?
+  phoneRequests  PhoneRequest[]
   id           String   @id @default(uuid())
   name         String   @db.VarChar(120)
   email        String   @unique @db.VarChar(180)
@@ -561,6 +565,8 @@ model Invoice {
 }
 
 model Employee {
+  accessProfile AccessProfile?
+  workLinks WorkLink[]
   id             String       @id @default(uuid())
   name           String       @db.VarChar(150)
   phone          String?      @db.VarChar(20)
@@ -582,6 +588,7 @@ model Employee {
 }
 
 model EventAssignment {
+  phoneRequests PhoneRequest[]
   id         String           @id @default(uuid())
   eventId    String
   employeeId String
@@ -850,4 +857,70 @@ model Expense {
   @@index([expenseDate])
   @@index([domain])
   @@map("expenses")
+}
+
+// An unlinked login has no business permissions. Never match staff by name.
+model AccessProfile {
+  userId String @id
+  employeeId String? @unique
+  rules Json
+  revision Int @default(1)
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  employee Employee? @relation(fields:[employeeId], references:[id], onDelete:SetNull)
+  @@map("access_profiles")
+}
+
+model AccessSwitch {
+  id Int @id
+  enabled Boolean @default(false)
+  @@map("access_switch")
+}
+
+model OwnerFactor {
+  userId String @id
+  secret String
+  lastStep Int
+  recoveryHash String
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  @@map("owner_factors")
+}
+
+model AccessLog {
+  id String @id @default(uuid())
+  actorId String
+  actor String
+  subject String
+  action String
+  details Json
+  createdAt DateTime @default(now())
+  @@index([createdAt])
+  @@map("access_log")
+}
+
+// Additional explicit assignments for records without native employee keys.
+model WorkLink {
+  employeeId String
+  employee Employee @relation(fields:[employeeId], references:[id], onDelete:Cascade)
+  section String
+  recordId String
+  domain ProjectType
+  @@id([employeeId, domain, section, recordId])
+  @@map("work_links")
+}
+
+model PhoneRequest {
+  id String @id @default(uuid())
+  userId String
+  assignmentId String
+  customerId String
+  domain ProjectType
+  shootDate DateTime @db.Date
+  reason String
+  status String @default("PENDING")
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  assignment EventAssignment @relation(fields:[assignmentId], references:[id], onDelete:Cascade)
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  @@index([userId,status])
+  @@map("phone_requests")
 }

@@ -5,7 +5,7 @@ Complete CRM and business management system for wedding and event photography/vi
 ## 🚀 Quick Start
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 20.19.x or 22.12+ (tested on Node 24)
 - PostgreSQL 16 (local or Docker)
 
 ### 1. Start the Database
@@ -19,6 +19,8 @@ docker compose up -d
 Make sure PostgreSQL is running and update the `DATABASE_URL` in `backend/.env`.
 
 ### 2. Setup Backend
+
+For a fresh local database, copy `backend/.env.example` to `backend/.env`. Set both database URLs, separate random signing and MFA keys, and the initial owner credentials as described in the [setup guide](docs/employee-access.md).
 ```bash
 cd backend
 npm install
@@ -46,13 +48,9 @@ Deploy the frontend and backend together. After building the backend, run `npm r
 
 See the [22 December issue review](docs/issue-review-2026-12-22.md) for the issue checklist, deployment steps and regression-test instructions.
 
-### 📧 Login Credentials
-| Email | Password | Role |
-|-------|----------|------|
-| admin@studio.com | REDACTED_SEED_PASSWORD_2 | Owner |
-| manager@studio.com | REDACTED_SEED_PASSWORD_3 | Manager |
-| sales@studio.com | REDACTED_SEED_PASSWORD_4 | Sales |
-| accounts@studio.com | REDACTED_SEED_PASSWORD_1 | Accountant |
+### Employee access
+
+Read the [setup, activation and rollback instructions](docs/employee-access.md) before deploying. Only an owner can create staff logins.
 
 ## 📦 Tech Stack
 - **Frontend**: React + TypeScript + Vite + Tailwind CSS
@@ -104,8 +102,4 @@ studio-crm/
 All financial values are in **INR (₹)**.
 
 ## 📊 Seed Data
-The seed script creates:
-- 4 users, 40 customers, 15 employees
-- 6 packages, 30 leads, 30 events
-- 25 contracts, 50 payments, 25 invoices
-- 40 tasks, 40 deliverables, 60 interactions
+The seed command creates a single owner on an empty installation. It leaves existing accounts and business records unchanged.

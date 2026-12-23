@@ -28,7 +28,13 @@ function sanitizeValue(value: any): any {
 }
 
 export const sanitizeInputs = (req: Request, _res: Response, next: NextFunction) => {
-  if (req.body) req.body = sanitizeValue(req.body);
+  if (req.body) {
+    const original = req.body;
+    req.body = sanitizeValue(original);
+    for (const field of ['password','newPassword']) {
+      if (typeof original[field] === 'string') req.body[field] = original[field];
+    }
+  }
   if (req.query) req.query = sanitizeValue(req.query);
   if (req.params) req.params = sanitizeValue(req.params);
   next();

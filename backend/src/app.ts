@@ -1,3 +1,5 @@
+import { authenticate, authorize } from './middleware/auth';
+import accessRoutes from './access/routes';
 import express from 'express';
 import cors from 'cors';
 import { config } from './config';
@@ -101,7 +103,16 @@ app.get('/api/health', (req, res) => {
 });
 
 // API Routes
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+});
 app.use('/api/auth', authRoutes);
+app.use('/api', authenticate);
+// Legacy screens aggregate contacts, payments and nested writes. Employees only
+// use the explicit, scoped workspace API. New legacy routes inherit this gate.
+app.use('/api/access', accessRoutes);
+app.use('/api', authorize('OWNER'));
 app.use('/api/customers', customerRoutes);
 app.use('/api/clients', customerRoutes); // Alias for CRM Clients
 app.use('/api/leads', leadRoutes);
