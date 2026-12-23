@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { TOTP } from 'otpauth';
 
 const url = process.env.CRM_ACCESS_TEST_URL;
 
@@ -11,7 +10,6 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
   assert.match(url!, /^postgresql:\/\/[a-z0-9_]+@127\.0\.0\.1:\d+\/crm_permissions_test_\d+$/);
   process.env.DATABASE_URL = process.env.DIRECT_URL = url;
   process.env.JWT_SECRET = randomUUID();
-  process.env.ACCESS_MFA_KEY = randomUUID();
   process.env.NODE_ENV = 'test';
   const { prisma: db } = await import('../src/lib/prisma');
   const { default: app } = await import('../src/app');
@@ -54,8 +52,8 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
   const owner = await createUser('OWNER'),
     staff = await createUser('PHOTOGRAPHER'),
     manager = await createUser('MANAGER');
-  const login = async (u: any, p = password, code?: string, expected = 200) =>
-    (await call('', 'auth/login', { email: u.email, password: p, code }, expected))?.token;
+  const login = async (u: any, p = password, expected = 200) =>
+    (await call('', 'auth/login', { email: u.email, password: p }, expected))?.token;
   let boss = await login(owner),
     worker = await login(staff);
   const mgr = await login(manager);
@@ -109,7 +107,6 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       {
         employeeId,
         revision: rev,
-        password: newPassword,
         reason: 'Test',
         rules: { WEDDING: row, FASHION: {} },
       },
@@ -145,23 +142,34 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
     await call(mgr, 'auth/users/' + staff.id + '/toggle', {}, 403, 'PATCH');
     await call(worker, 'projects/' + p.id, undefined, 403, 'DELETE');
     await call(boss, 'auth/users/' + owner.id + '/toggle', {}, 403, 'PATCH');
-    await call(boss, 'access/switch', { enabled: true, password }, 400);
+    assert.equal((await call(worker, 'access/me')).state, 'suspended');
+    await call(worker, 'access/switch', { enabled: true }, 403);
+    await call(mgr, 'access/profile/' + staff.id, {}, 403, 'PUT');
+    await call('', 'access/switch', { enabled: true }, 401);
     assert.ok(await call(boss, 'projects/' + p.id));
   });
-  let recovery: string;
-  await t.test('verified enrollment and single-use owner sign-in', async () => {
-    const { secret } = await call(boss, 'access/enroll', { password });
-    const totp = new TOTP({ secret });
-    const setup = await call(boss, 'access/enroll', { secret, password, code: totp.generate(), newPassword });
-    recovery = setup.recovery;
-    await call(boss, 'auth/me', undefined, 401);
-    await login(owner, newPassword, undefined, 401);
-    await login(owner, newPassword, totp.generate(), 401);
-    t.mock.timers.tick(31000);
-    boss = await login(owner, newPassword, totp.generate());
-    await call(boss, 'access/switch', { enabled: true, password: newPassword });
-    assert.equal((await admin()).factor, true);
-    assert.equal((await call(worker, 'access/me')).active, false);
+  await t.test('password-only sign-in, owner-only password changes and activation', async () => {
+    await call(boss, 'access/enroll', {}, 404);
+    await login(owner, newPassword, 401);
+    await call(worker, 'auth/password', { password, newPassword }, 403, 'PUT');
+    await call(boss, 'auth/password', { password: randomUUID(), newPassword }, 403, 'PUT');
+    // An upgrade must work even if this owner used the old two-step setup.
+    await db.ownerFactor.create({
+      data: { userId: owner.id, secret: 'unused', lastStep: 1, recoveryHash: 'unused' },
+    });
+    const secondSession = await login(owner);
+    await call(boss, 'auth/password', { password, newPassword }, 200, 'PUT');
+    await call(secondSession, 'auth/me', undefined, 401);
+    await call(boss, 'access/switch', { enabled: true }, 401);
+    await login(owner, password, 401);
+    boss = await login(owner, newPassword);
+    assert.equal((await admin()).active, false);
+    assert.equal((await admin()).factor, undefined);
+    assert.ok(!JSON.stringify((await admin()).activity).includes(newPassword));
+    await call(boss, 'access/switch', { enabled: true });
+    assert.equal((await admin()).active, true);
+    assert.equal((await call(worker, 'access/me')).state, 'unlinked');
+    await call(worker, records('project'), undefined, 403);
   });
   await t.test(
     'assigned crew without directory, cross-department isolation and field selection',
@@ -308,7 +316,7 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       const row = await call(
         boss,
         'access/profile/' + staff.id,
-        { employeeId, revision, password: newPassword, reason: 'Department transfer', rules },
+        { employeeId, revision, reason: 'Department transfer', rules },
         200,
         'PUT'
       );
@@ -348,29 +356,18 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
     async () => {
       const replacement = randomUUID();
       const reset = (token: string, id: string, expected = 200) =>
-        call(
-          token,
-          'access/password/' + id,
-          { password: newPassword, newPassword: replacement },
-          expected,
-          'PUT'
-        );
+        call(token, 'access/password/' + id, { newPassword: replacement }, expected, 'PUT');
       await reset(worker, staff.id, 403);
       await reset(boss, owner.id, 403);
+      await call(boss, 'access/password/' + staff.id, { newPassword }, 400, 'PUT');
       await reset(boss, staff.id);
       await call(worker, 'auth/me', undefined, 401);
-      await login(staff, password, undefined, 401);
+      await login(staff, password, 401);
       worker = await login(staff, replacement);
       assert.equal((await call(worker, 'access/me')).active, true);
       assert.equal((await db.task.findUniqueOrThrow({ where: { id: task.id } })).assignedTo, employeeId);
       assert.ok(!JSON.stringify((await admin()).activity).includes(replacement));
-      await call(
-        boss,
-        'access/password/' + staff.id,
-        { password: newPassword, newPassword: password },
-        200,
-        'PUT'
-      );
+      await call(boss, 'access/password/' + staff.id, { newPassword: password }, 200, 'PUT');
       worker = await login(staff);
     }
   );
@@ -379,14 +376,14 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
     process.env.ACCESS_LOCKDOWN = '1';
     try {
       await call(worker, records('events'), undefined, 403);
-      await call(boss, 'access/switch', { enabled: true, password: newPassword }, 403);
+      await call(boss, 'access/switch', { enabled: true }, 403);
       assert.equal((await admin()).locked, true);
     } finally {
       if (original === undefined) delete process.env.ACCESS_LOCKDOWN;
       else process.env.ACCESS_LOCKDOWN = original;
     }
   });
-  await t.test('revocation, pause and resume, global suspension, audit and recovery', async () => {
+  await t.test('revocation, pause and resume, global suspension, audit and reactivation', async () => {
     await save({ events: 'v' });
     await call(worker, records('project'), undefined, 403);
     await db.eventAssignment.delete({ where: { id: event.assignments[0].id } });
@@ -396,12 +393,14 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
     await toggle();
     await call(worker, 'access/me', undefined, 401);
     worker = await login(staff);
-    await call(boss, 'access/switch', { enabled: false, password: newPassword });
+    await call(boss, 'access/switch', { enabled: false });
     await call(worker, 'auth/me', undefined, 401);
     assert.equal((await call(await login(staff), 'access/me')).active, false);
     assert.ok((await admin()).activity.some((a: any) => a.details.before));
-    const recovered = await login(owner, newPassword, recovery);
-    assert.equal((await call(recovered, 'access/admin')).active, false);
-    assert.equal((await call(recovered, 'access/admin')).factor, false);
+    const suspended = await login(staff);
+    assert.equal((await call(suspended, 'access/me')).state, 'suspended');
+    await call(suspended, records('events'), undefined, 403);
+    await call(boss, 'access/switch', { enabled: true });
+    assert.deepEqual((await call(suspended, 'access/me')).rules.WEDDING, { events: 'v' });
   });
 });

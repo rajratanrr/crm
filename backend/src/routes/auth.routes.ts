@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import {
   login,
+  changeOwnerPassword,
   register,
   getMe,
   getUsers,
@@ -10,7 +11,7 @@ import {
 } from '../controllers/auth.controller';
 import { authenticate, authorize } from '../middleware/auth';
 import { validate } from '../middleware/validate';
-import { loginSchema, registerSchema } from '../validators/auth.validator';
+import { loginSchema, registerSchema, changePasswordSchema } from '../validators/auth.validator';
 import { loginLimiter, registerLimiter } from '../middleware/rateLimiter';
 
 const router = Router();
@@ -19,11 +20,26 @@ const router = Router();
 router.post('/login', loginLimiter, validate(loginSchema), login);
 
 // Initial owner creation is restricted to the seed command.
-router.post('/register', registerLimiter, authenticate, authorize('OWNER'), validate(registerSchema), register);
+router.post(
+  '/register',
+  registerLimiter,
+  authenticate,
+  authorize('OWNER'),
+  validate(registerSchema),
+  register
+);
 
 // Authenticated session routes
 router.get('/me', authenticate, getMe);
 router.post('/logout', authenticate, logout);
+router.put(
+  '/password',
+  authenticate,
+  authorize('OWNER'),
+  loginLimiter,
+  validate(changePasswordSchema),
+  changeOwnerPassword
+);
 
 // Owner user management (prevents unauthorized user modification or deactivation)
 router.get('/users', authenticate, authorize('OWNER'), getUsers);

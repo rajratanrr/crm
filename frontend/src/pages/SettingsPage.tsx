@@ -19,6 +19,7 @@ import { useAuth } from '../lib/auth';
 import { userAccountApi } from '../services/api';
 import { getInitials } from '../lib/utils';
 import Modal from '../components/ui/Modal';
+import PasswordField from '../components/ui/PasswordField';
 import toast from 'react-hot-toast';
 
 const roles = [
@@ -32,6 +33,8 @@ const roles = [
 
 export default function SettingsPage() {
   const { user: currentUser } = useAuth();
+  const [changingPassword, setChangingPassword] = useState(false);
+  const [savingPassword, setSavingPassword] = useState(false);
   const canManageUsers = currentUser?.role === 'OWNER';
   const loginUrl = new URL('/login', window.location.origin).href;
   const [creating, setCreating] = useState(false);
@@ -47,6 +50,22 @@ export default function SettingsPage() {
     role: 'PHOTOGRAPHER',
     phone: '',
   });
+
+  async function changePassword(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (savingPassword) return;
+    const fields = new FormData(event.currentTarget);
+    setSavingPassword(true);
+    try {
+      await userAccountApi.changeOwnPassword(String(fields.get('password')), String(fields.get('newPassword')));
+      localStorage.removeItem('user');
+      localStorage.removeItem('token');
+      window.location.replace('/login');
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Could not update your password.');
+      setSavingPassword(false);
+    }
+  }
 
   const loadUsers = async () => {
     try {
@@ -140,7 +159,7 @@ export default function SettingsPage() {
         </p>
       </div>
 
-      <a href="/employee-access" className="block rounded-xl bg-pink-50 border border-pink-100 p-4 text-pink-800 font-semibold">Employee access → <span className="text-sm font-normal">Link logins, choose permissions and set up two-step sign-in</span></a>
+      <a href="/employee-access" className="block rounded-xl bg-pink-50 border border-pink-100 p-4 text-pink-800 font-semibold">Employee access → <span className="text-sm font-normal">Link logins, choose permissions and activate staff access</span></a>
       {/* Profile Overview Card */}
       <div className="bg-white rounded-xl border border-gray-200 shadow-sm p-6">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -162,6 +181,11 @@ export default function SettingsPage() {
             </div>
           </div>
           <div className="bg-gray-50 p-3 rounded-xl border border-gray-100 text-xs text-gray-600 space-y-1 sm:text-right">
+            {canManageUsers && (
+              <button className="text-pink-700 font-semibold hover:underline" onClick={() => setChangingPassword(true)}>
+                Change my password
+              </button>
+            )}
             <p className="font-semibold text-gray-900">Photo Fashion Studio CRM v2.0</p>
             <p className="text-emerald-600 font-medium flex items-center gap-1 sm:justify-end">
               <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" /> PostgreSQL Database Connected
@@ -170,6 +194,19 @@ export default function SettingsPage() {
           </div>
         </div>
       </div>
+
+      {changingPassword && canManageUsers && (
+        <Modal isOpen onClose={() => setChangingPassword(false)} title="Change my password">
+          <form onSubmit={changePassword} className="space-y-4 text-sm">
+            <p>Choose a private password for your owner login. You will sign in again on each device.</p>
+            <PasswordField name="password" label="Current password" />
+            <PasswordField name="newPassword" label="New password" minLength={15} />
+            <button disabled={savingPassword} className="btn-primary">
+              Change password and sign out
+            </button>
+          </form>
+        </Modal>
+      )}
 
       {/* Success Banner if user was just created */}
       {createdCredentials && (
@@ -327,8 +364,9 @@ export default function SettingsPage() {
         </div>
         <ol className="list-decimal list-inside space-y-1 text-amber-800/90 pl-1 leading-relaxed">
           <li>Click <strong>"Add Employee Login"</strong> above and fill in their name, email, role, and a secure password.</li>
-          <li>The employee can then go directly to <strong>{loginUrl}</strong> in their web browser.</li>
-          <li>In Employee access, link the login to a crew profile, set permissions and review the draft before activating access.</li>
+          <li>Open <strong>Employee access</strong>. Link their crew profile, review the permissions and save.</li>
+          <li>If staff access is off, choose <strong>Activate staff access</strong> and confirm.</li>
+          <li>The employee can sign in at <strong>{loginUrl}</strong> with their own email and password.</li>
           <li>You can pause staff logins here without deleting their bookings.</li>
         </ol>
       </div>

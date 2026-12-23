@@ -4,13 +4,16 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 import api from '../src/lib/api';
+import LoginPage from '../src/pages/LoginPage';
 import EmployeeAccess from '../src/access/EmployeeAccess';
 import StaffWorkspace from '../src/access/StaffWorkspace';
 
 vi.mock('../src/lib/api', () => ({ default: { get: vi.fn(), put: vi.fn(), post: vi.fn() } }));
+const { login } = vi.hoisted(() => ({ login: vi.fn() }));
 vi.mock('../src/lib/auth', () => ({
   useAuth: () => ({
     user: { id: 'login', name: 'Priya', role: 'PHOTOGRAPHER', email: 'crew@example.invalid' },
+    login,
     logout: vi.fn(),
   }),
 }));
@@ -36,7 +39,6 @@ const admin = {
   requiredForAdd: { events: 'project' },
   active: false,
   locked: false,
-  factor: true,
   requests: [],
   activity: [],
 };
@@ -81,6 +83,14 @@ it('keeps unlinked profiles locked and separates Wedding from Fashion edits unti
   expect(dialog.getByText('Wedding · Task status')).toBeTruthy();
   expect(dialog.queryByText('Fashion · Project details')).toBeNull();
   expect(api.put).not.toHaveBeenCalled();
+  expect(dialog.queryByLabelText(/password/i)).toBeNull();
+  await u.click(dialog.getByRole('button', { name: 'Save permissions' }));
+  expect(api.put).toHaveBeenCalledWith('/access/profile/login', {
+    employeeId: 'crew',
+    revision: 0,
+    reason: '',
+    rules: { WEDDING: admin.preset.PHOTOGRAPHER, FASHION: {} },
+  });
 });
 
 it('previews a saved profile with only the permitted request fields', async () => {
@@ -124,4 +134,80 @@ it('limits staff navigation, hides exports and clears work after access is revok
   await u.click(screen.getByRole('button', { name: 'Refresh access' }));
   await waitFor(() => expect(screen.queryByText('Assigned edit')).toBeNull());
   expect(screen.getByText(/No sections are available/)).toBeTruthy();
+});
+
+it('signs in with just an email and password', async () => {
+  const u = userEvent.setup();
+  show(<LoginPage />);
+  await u.type(screen.getByLabelText('Email Address'), 'owner@example.invalid');
+  await u.type(screen.getByLabelText('Password'), 'test-only');
+  expect(screen.queryByText(/authenticator|recovery code/i)).toBeNull();
+  await u.click(screen.getByRole('button', { name: 'Sign In to Studio' }));
+  expect(login).toHaveBeenCalledWith('owner@example.invalid', 'test-only');
+});
+
+it('lets owners fix a missing permission explicitly, even across tabs and departments', async () => {
+  const u = userEvent.setup();
+  const extra = {
+    filler: ['Other', 'v', 'Other'],
+    filler2: ['Other 2', 'v', 'Other 2'],
+    clients: ['Client records', 'v', 'Clients'],
+  };
+  vi.mocked(api.get).mockResolvedValue(
+    response({
+      ...admin,
+      sections: { ...sections, ...extra },
+      requiredForAdd: { project: 'clients' },
+    })
+  );
+  show(<EmployeeAccess />);
+  await u.selectOptions(await screen.findByLabelText('Linked crew profile'), 'crew');
+  await u.click(screen.getByLabelText('Project details · Add'));
+  await u.click(screen.getByRole('button', { name: 'Fashion' }));
+  await u.click(screen.getByRole('button', { name: 'Allow assigned client records' }));
+  await u.click(screen.getByRole('button', { name: 'Clients & team' }));
+  const clients = screen.getByLabelText('Client records · View') as HTMLInputElement;
+  expect(clients.checked).toBe(false);
+  await u.click(screen.getByRole('button', { name: /^Wedding$/ }));
+  await u.click(screen.getByRole('button', { name: 'Clients & team' }));
+  expect((screen.getByLabelText('Client records · View') as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByLabelText('Client records · Records') as HTMLSelectElement).value).toBe('assigned');
+  expect(api.put).not.toHaveBeenCalled();
+});
+
+it('shows who is ready and activates only after an explicit owner confirmation', async () => {
+  const u = userEvent.setup();
+  const accessProfile = { employeeId: 'crew', revision: 1, rules: { WEDDING: { tasks: 'v' }, FASHION: {} } };
+  vi.mocked(api.get).mockResolvedValue(response({ ...admin, users: [{ ...staff, accessProfile }] }));
+  show(<EmployeeAccess />);
+  await u.click(await screen.findByRole('button', { name: 'Activate staff access' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getByText(/Ready to use the CRM/)).toBeTruthy();
+  expect(dialog.getByText(/crew@example.invalid/)).toBeTruthy();
+  expect(dialog.queryByLabelText(/password/i)).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+  await u.click(dialog.getByRole('button', { name: 'Confirm activation' }));
+  expect(api.post).toHaveBeenCalledWith('/access/switch', { enabled: true });
+});
+
+it('requires only the new employee password when an owner resets staff access', async () => {
+  const u = userEvent.setup();
+  vi.mocked(api.get).mockResolvedValue(response(admin));
+  show(<EmployeeAccess />);
+  await u.click(await screen.findByRole('button', { name: 'Reset password' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect(dialog.getAllByLabelText(/^New employee password/)).toHaveLength(1);
+  await u.type(dialog.getByLabelText(/^New employee password/), 'staff-test-only');
+  await u.click(dialog.getByRole('button', { name: 'Change employee password' }));
+  expect(api.put).toHaveBeenCalledWith('/access/password/login', { newPassword: 'staff-test-only' });
+});
+
+it.each([
+  ['suspended', /Staff access is off/],
+  ['unlinked', /link this login/],
+])('explains why a %s workspace has no sections', async (state, text) => {
+  vi.mocked(api.get).mockResolvedValue(response({ state, sections, rules: {}, active: false }));
+  show(<StaffWorkspace />);
+  expect(await screen.findByText(text)).toBeTruthy();
+  expect(api.get).toHaveBeenCalledTimes(1);
 });

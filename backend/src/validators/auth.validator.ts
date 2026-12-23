@@ -1,9 +1,16 @@
 import { z } from 'zod';
 
 export const loginSchema = z.object({
-  code: z.string().trim().max(32).optional(),
   email: z.string().trim().toLowerCase().email('Invalid email'),
   password: z.string().min(1, 'Password is required'),
+});
+
+export const changePasswordSchema = z.object({
+  password: z.string().min(1, 'Enter your current password'),
+  newPassword: z
+    .string()
+    .min(15, 'Use at least 15 characters for your new password')
+    .refine((s) => Buffer.byteLength(s) <= 72, 'Password must be at most 72 bytes'),
 });
 
 export const registerSchema = z.object({

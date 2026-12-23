@@ -286,12 +286,14 @@ test('saving an older wedding form preserves shoots and deliverables added by an
 test('employee credentials are independent, normalized, persistent, and respect account management access', async () => {
   const email1 = `crew1-${run}@example.test`;
   const email2 = `crew2-${run}@example.test`;
-  const first = await api('/auth/register', 'POST', { name: 'Employee One', email: email1.toUpperCase(), password, role: 'PHOTOGRAPHER' }, token, 201);
+  await api('/auth/register', 'POST', { name: 'Employee One', email: email1, password, role: 'PHOTOGRAPHER' }, token, 400);
+  const firstPassword = randomUUID();
+  const first = await api('/auth/register', 'POST', { name: 'Employee One', email: email1.toUpperCase(), password: firstPassword, role: 'PHOTOGRAPHER' }, token, 201);
   users.push(first.user.id);
   const secondPassword = 'Different456!';
   const second = await api('/auth/register', 'POST', { name: 'Employee Two', email: email2, password: secondPassword, role: 'EDITOR' }, token, 201);
   users.push(second.user.id);
-  const firstLogin = await api('/auth/login', 'POST', { email: ` ${email1.toUpperCase()} `, password }, '');
+  const firstLogin = await api('/auth/login', 'POST', { email: ` ${email1.toUpperCase()} `, password: firstPassword }, '');
   const secondLogin = await api('/auth/login', 'POST', { email: email2, password: secondPassword }, '');
   assert.notEqual(firstLogin.user.id, secondLogin.user.id);
   assert.equal((await api('/auth/me', 'GET', undefined, firstLogin.token)).role, 'PHOTOGRAPHER');

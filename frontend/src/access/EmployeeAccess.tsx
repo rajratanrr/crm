@@ -13,12 +13,12 @@ import {
   PlayCircle,
   RefreshCw,
   Search,
-  ShieldCheck,
   Users,
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import api from '../lib/api';
 import Modal from '../components/ui/Modal';
+import PasswordField from '../components/ui/PasswordField';
 import {
   actions,
   Brand,
@@ -49,7 +49,6 @@ type Admin = {
   sections: Record<string, string[]>;
   active: boolean;
   locked: boolean;
-  factor: boolean;
   requests: any[];
   activity: any[];
   preset: Rules;
@@ -57,7 +56,6 @@ type Admin = {
   requiredForAdd: Record<string, string>;
 };
 const blank = (): Draft => ({ employeeId: null, rules: { WEDDING: {}, FASHION: {} } });
-const promptLabel = 'Confirm your owner password';
 const nowLabel = (v: string) =>
   new Date(v).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' }) +
   ' IST';
@@ -104,123 +102,6 @@ function changeList(admin: Admin, from: Draft, to: Draft) {
     }
   }
   return rows;
-}
-
-function Password({ newPassword = false }: { newPassword?: boolean }) {
-  return (
-    <label className="block font-semibold text-sm">
-      {newPassword ? 'New owner password (at least 14 characters)' : promptLabel}
-      <input
-        className="input mt-1"
-        name={newPassword ? 'newPassword' : 'password'}
-        autoComplete={newPassword ? 'new-password' : 'current-password'}
-        type="password"
-        minLength={newPassword ? 14 : 1}
-        required
-      />
-    </label>
-  );
-}
-
-function Setup({ close }: { close: () => void }) {
-  const [secret, setSecret] = useState(''),
-    [backup, setBackup] = useState(''),
-    [busy, setBusy] = useState(false);
-  async function submit(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    if (busy) return;
-    setBusy(true);
-    const form = Object.fromEntries(new FormData(e.currentTarget));
-    if (secret && form.newPassword !== form.repeat) {
-      toast.error('The new passwords differ.');
-      setBusy(false);
-      return;
-    }
-    try {
-      const {
-        data: { data },
-      } = await api.post('/access/enroll', {
-        password: form.password,
-        secret,
-        code: form.code,
-        newPassword: form.newPassword,
-      });
-      if (!secret) setSecret(data.secret);
-      else {
-        localStorage.setItem('token', data.token);
-        setBackup(data.recovery);
-        setSecret('');
-      }
-    } catch (e) {
-      toast.error(message(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return (
-    <Modal
-      isOpen
-      onClose={() => {
-        if (!backup && !busy) close();
-      }}
-      title="Secure your owner login"
-    >
-      {backup ? (
-        <div className="space-y-4">
-          <p>
-            Save this single-use recovery code somewhere private. It replaces the authenticator code if you
-            lose your device. Recovery suspends staff access until you set up sign-in again.
-          </p>
-          <code className="block select-all bg-pink-50 text-pink-900 rounded-lg p-3 break-all">{backup}</code>
-          <button className={button} onClick={() => window.location.reload()}>
-            I saved it securely
-          </button>
-        </div>
-      ) : (
-        <form className="space-y-4" onSubmit={submit}>
-          <p className={text}>
-            Protect this owner account with an authenticator app. You will also choose a new password and
-            receive a recovery code. Existing sessions will end.
-          </p>
-          <Password />
-          {secret && (
-            <>
-              <p className="text-sm">
-                Add an account in your authenticator using this setup key. Choose time-based, 6 digits, 30
-                seconds.
-              </p>
-              <code className="block select-all bg-gray-100 rounded-lg p-3 break-all">{secret}</code>
-              <Password newPassword />
-              <label className="block text-sm font-semibold">
-                Repeat new password
-                <input
-                  type="password"
-                  name="repeat"
-                  className="input mt-1"
-                  autoComplete="new-password"
-                  required
-                />
-              </label>
-              <label className="block text-sm font-semibold">
-                Authenticator code
-                <input
-                  className="input mt-1"
-                  name="code"
-                  required
-                  inputMode="numeric"
-                  pattern="[0-9]{6}"
-                  autoComplete="one-time-code"
-                />
-              </label>
-            </>
-          )}
-          <button disabled={busy} className={button}>
-            {secret ? 'Verify and secure login' : 'Get setup key'}
-          </button>
-        </form>
-      )}
-    </Modal>
-  );
 }
 
 function Preview({
@@ -400,10 +281,7 @@ function Editor({
   const missing = departments.flatMap((d) =>
     Object.entries(admin.requiredForAdd || {})
       .filter(([key, parent]) => draft.rules[d][key]?.includes('a') && !draft.rules[d][parent])
-      .map(
-        ([key, parent]) =>
-          `${pretty(d)} · To add ${admin.sections[key][0]}, enable View for ${admin.sections[parent][0]} or clear Add.`
-      )
+      .map(([key, parent]) => ({ department: d, key, parent }))
   );
   useEffect(() => {
     markDirty(dirty);
@@ -416,8 +294,8 @@ function Editor({
     list.slice(13),
   ];
   const policy = draft.rules[area];
-  function update(next: Record<string, string>) {
-    setDraft({ ...draft, rules: { ...draft.rules, [area]: next } });
+  function update(next: Record<string, string>, department = area) {
+    setDraft({ ...draft, rules: { ...draft.rules, [department]: next } });
   }
   function tick(k: string, code: string) {
     const flags = new Set(policy[k] || '');
@@ -442,12 +320,13 @@ function Editor({
         employeeId: draft.employeeId,
         rules: draft.rules,
         revision: user.accessProfile?.revision || 0,
-        ...Object.fromEntries(new FormData(e.currentTarget)),
+        reason: new FormData(e.currentTarget).get('reason'),
       });
       setModal('');
       markDirty(false);
       await updated();
-      toast.success('Permissions saved');
+      toast.success(admin.active ? 'Permissions saved' : 'Permissions saved. Staff access is still off.');
+      if (!admin.active) document.getElementById('staff-status')?.scrollIntoView?.({ block: 'center' });
     } catch (e) {
       toast.error(message(e));
     } finally {
@@ -457,13 +336,10 @@ function Editor({
   async function resetPassword(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy) return;
-    const form = new FormData(e.currentTarget);
-    const password = form.get('password'),
-      newPassword = form.get('newPassword');
-    if (newPassword !== form.get('repeat')) return toast.error('The new passwords differ.');
+    const newPassword = new FormData(e.currentTarget).get('newPassword');
     setBusy(true);
     try {
-      await api.put('/access/password/' + user.id, { password, newPassword });
+      await api.put('/access/password/' + user.id, { newPassword });
       setModal('');
       await updated();
       toast.success('Staff password changed');
@@ -669,10 +545,39 @@ function Editor({
           </table>
         </div>
         <div className="p-4 space-y-3">
-          {missing.map((warning) => (
-            <p key={warning} role="alert" className="rounded-lg bg-amber-50 text-amber-900 p-3 text-sm">
-              {warning}
-            </p>
+          {missing.map(({ department, key, parent }) => (
+            <div
+              key={department + key}
+              role="alert"
+              className="rounded-lg bg-amber-50 text-amber-900 p-3 text-sm"
+            >
+              <p>
+                {pretty(department)} · To add {admin.sections[key][0]}, enable View for{' '}
+                {admin.sections[parent][0]} or clear Add.
+              </p>
+              <div className="flex flex-wrap gap-4 mt-2">
+                <button
+                  className={pink}
+                  onClick={() => update({ ...draft.rules[department], [parent]: 'v' }, department)}
+                >
+                  Allow assigned {admin.sections[parent][0].toLowerCase()}
+                </button>
+                <button
+                  className={pink}
+                  onClick={() =>
+                    update(
+                      {
+                        ...draft.rules[department],
+                        [key]: draft.rules[department][key].replace('a', ''),
+                      },
+                      department
+                    )
+                  }
+                >
+                  Clear Add for {admin.sections[key][0]}
+                </button>
+              </div>
+            </div>
           ))}
           {hint && <p className="bg-slate-50 rounded-lg p-3 text-xs">{hint}</p>}
           <p className="text-xs leading-relaxed text-slate-500">
@@ -759,28 +664,7 @@ function Editor({
               This ends all sessions for {user.email} and revokes temporary phone access. Their bookings,
               permissions and paused status stay unchanged. Share the new password privately.
             </p>
-            <label className="block font-semibold">
-              New employee password (at least 14 characters)
-              <input
-                type="password"
-                name="newPassword"
-                className="input mt-1"
-                autoComplete="new-password"
-                minLength={14}
-                required
-              />
-            </label>
-            <label className="block font-semibold">
-              Repeat new password
-              <input
-                type="password"
-                name="repeat"
-                className="input mt-1"
-                autoComplete="new-password"
-                required
-              />
-            </label>
-            <Password />
+            <PasswordField name="newPassword" label="New employee password" minLength={14} />
             <button className={button} disabled={busy}>
               Change employee password
             </button>
@@ -825,7 +709,11 @@ function Editor({
                 placeholder="Optional note for activity history"
               />
             </label>
-            <Password />
+            {!admin.active && (
+              <p className="text-amber-900 bg-amber-50 rounded-lg p-3">
+                Staff access is off. Save these permissions first, then activate staff access when ready.
+              </p>
+            )}
             <button className={button} disabled={busy}>
               Save permissions
             </button>
@@ -876,6 +764,13 @@ export default function EmployeeAccess() {
       </div>
     );
   const current = admin;
+  const ready = admin.users.filter(
+    ({ isActive, accessProfile }) =>
+      isActive &&
+      accessProfile?.employeeId &&
+      admin.employees.some((person) => person.id === accessProfile.employeeId) &&
+      departments.some((d) => Object.keys(accessProfile.rules[d] || {}).length > 0)
+  );
   const employees = admin.users.filter((u) =>
     [u.name, u.email, u.role].join(' ').toLowerCase().includes(q.trim().toLowerCase())
   );
@@ -905,13 +800,10 @@ export default function EmployeeAccess() {
     e.preventDefault();
     setBusy(true);
     try {
-      await api.post('/access/switch', {
-        enabled: !current.active,
-        password: new FormData(e.currentTarget).get('password'),
-      });
+      await api.post('/access/switch', { enabled: !current.active });
       await refetch();
       setModal('');
-      toast.success('Staff access updated');
+      toast.success(current.active ? 'Staff access suspended' : 'Staff access activated');
     } catch (e) {
       toast.error(message(e));
     } finally {
@@ -963,19 +855,8 @@ export default function EmployeeAccess() {
             <button className="btn-outline" aria-label="Refresh" disabled={dirty} onClick={() => refresh()}>
               <RefreshCw size={16} />
             </button>
-            {!admin.factor ? (
-              <button className="btn-outline" onClick={() => setModal('setup')}>
-                <ShieldCheck size={16} />
-                Set up two-step sign-in
-              </button>
-            ) : (
-              <span className="text-emerald-700 text-xs font-semibold flex items-center gap-1">
-                <ShieldCheck size={16} />
-                Two-step sign-in on
-              </span>
-            )}
             <button
-              disabled={admin.locked || (!admin.active && !admin.factor) || dirty}
+              disabled={admin.locked || dirty || busy}
               className={admin.active ? 'btn-outline' : button}
               onClick={() => setModal('switch')}
             >
@@ -984,11 +865,22 @@ export default function EmployeeAccess() {
           </div>
         </div>
         {!admin.active && (
-          <p className="mb-5 px-4 py-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-xl text-sm">
-            {admin.locked ? 'Server lockdown is on.' : 'Staff access is suspended.'} Only owners can use
-            business records. Review each login and finish owner two-step setup before activating staff
-            access.
-          </p>
+          <div
+            id="staff-status"
+            role="status"
+            className="mb-5 px-4 py-3 bg-amber-50 border border-amber-100 rounded-xl text-sm text-amber-900"
+          >
+            {admin.locked ? (
+              'Staff access is locked on the server.'
+            ) : (
+              <>
+                <strong>Staff access is off.</strong>{' '}
+                {dirty
+                  ? 'Review and save your changes before you activate staff access.'
+                  : 'Select Activate staff access to let employees use their saved permissions.'}
+              </>
+            )}
+          </div>
         )}
         {tab === 'Employees' && (
           <div className="grid grid-cols-1 lg:grid-cols-[228px_minmax(0,1fr)] xl:grid-cols-[234px_minmax(0,1fr)_263px] items-start gap-4">
@@ -1135,7 +1027,6 @@ export default function EmployeeAccess() {
           </section>
         )}
       </main>
-      {modal === 'setup' && <Setup close={close} />}
       {modal === 'switch' && (
         <Modal
           isOpen
@@ -1148,9 +1039,22 @@ export default function EmployeeAccess() {
                 ? 'This immediately blocks staff workspaces, ends staff sessions and cancels temporary requests. Saved permissions and projects stay intact.'
                 : 'Only active logins linked to an active employee will receive their saved permissions. Unlinked accounts remain locked.'}
             </p>
-            <Password />
+            {!admin.active && (
+              <div className="text-sm rounded-lg bg-slate-50 p-3">
+                <b>Ready to use the CRM ({ready.length})</b>
+                {ready.length ? (
+                  ready.map((person) => (
+                    <p key={person.id} className="mt-1 break-words">
+                      {person.name} · {person.email}
+                    </p>
+                  ))
+                ) : (
+                  <p>Link a crew profile and save permissions for each employee who needs access.</p>
+                )}
+              </div>
+            )}
             <button className={button} disabled={busy}>
-              Confirm
+              {admin.active ? 'Confirm suspension' : 'Confirm activation'}
             </button>
           </form>
         </Modal>

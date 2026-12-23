@@ -7,7 +7,6 @@ import toast from "react-hot-toast";
 export default function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [code, setCode] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const { login } = useAuth();
@@ -17,7 +16,7 @@ export default function LoginPage() {
     e.preventDefault();
     setLoading(true);
     try {
-      await login(email.trim(), password, code.trim() || undefined);
+      await login(email.trim(), password);
       toast.success("Welcome back!");
       navigate("/dashboard");
     } catch (err: any) {
@@ -41,20 +40,21 @@ export default function LoginPage() {
 
         <form onSubmit={handleSubmit} className="bg-white rounded-2xl shadow-xl border border-gray-100 p-6 sm:p-8 space-y-4">
           <div>
-            <label className="block text-xs sm:text-sm font-medium text-gray-700 mb-1">Email Address</label>
+            <label htmlFor="email" className="block text-xs sm:text-sm font-medium text-gray-700 mb-1">Email Address</label>
             <input
-              type="email"
+              id="email" name="email" autoComplete="username" type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
-              placeholder="admin@studio.com"
+              placeholder="Your email address"
               className="w-full px-3.5 py-2.5 border border-gray-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-[#C59B27] focus:border-transparent transition-all"
             />
           </div>
           <div>
-            <label className="block text-xs sm:text-sm font-medium text-gray-700 mb-1">Password</label>
+            <label htmlFor="password" className="block text-xs sm:text-sm font-medium text-gray-700 mb-1">Password</label>
             <div className="relative">
               <input
+                id="password" name="password" autoComplete="current-password"
                 type={showPw ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -64,6 +64,7 @@ export default function LoginPage() {
               />
               <button
                 type="button"
+                aria-label={showPw ? "Hide password" : "Show password"}
                 onClick={() => setShowPw(!showPw)}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-1"
               >
@@ -71,10 +72,6 @@ export default function LoginPage() {
               </button>
             </div>
           </div>
-          <label className="block text-xs font-medium text-gray-700">
-            Authenticator or recovery code
-            <input className="input mt-1" autoComplete="one-time-code" value={code} maxLength={32} placeholder="For enrolled owners only" onChange={e=>setCode(e.target.value)}/>
-          </label>
           <button
             type="submit"
             disabled={loading}

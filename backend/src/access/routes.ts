@@ -6,8 +6,7 @@ import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
 import { authorize } from '../middleware/auth';
 import { loginLimiter } from '../middleware/rateLimiter';
-import { signToken } from '../controllers/auth.controller';
-import { atomic, log, confirmPassword, beginEnrollment, enroll, revokePhones, DB } from './security';
+import { atomic, log, checkStaffPassword, revokePhones, DB } from './security';
 import {
   access,
   enabled,
@@ -44,8 +43,8 @@ const success = (res: any, data: any = true) => res.json({ success: true, data }
 router.get(
   '/me',
   asyncHandler(async (req, res) => {
-    const who = await access(prisma, req.user);
-    success(res, { rules: who?.rules || empty(), sections, active: !!who });
+    const { who, state } = await access(prisma, req.user);
+    success(res, { rules: who?.rules || empty(), sections, active: !!who, state });
   })
 );
 router.get(
@@ -143,7 +142,7 @@ router.use(authorize('OWNER'));
 router.get(
   '/admin',
   asyncHandler(async (req, res) => {
-    const [users, employees, active, factor, requests, activity] = await Promise.all([
+    const [users, employees, active, requests, activity] = await Promise.all([
       prisma.user.findMany({
         where: { role: { not: 'OWNER' } },
         select: {
@@ -162,7 +161,6 @@ router.get(
         orderBy: { name: 'asc' },
       }),
       enabled(prisma),
-      prisma.ownerFactor.findUnique({ where: { userId: req.user.id }, select: { userId: true } }),
       prisma.phoneRequest.findMany({
         where: { status: { in: ['PENDING', 'APPROVED'] }, expiresAt: { gt: new Date() } },
         include: {
@@ -179,7 +177,6 @@ router.get(
       users,
       employees,
       active,
-      factor: !!factor,
       requests,
       activity,
       sections,
@@ -190,51 +187,20 @@ router.get(
     });
   })
 );
-router.post(
-  '/enroll',
-  loginLimiter,
-  asyncHandler(async (req, res) => {
-    await confirmPassword(req.user, req.body.password);
-    if (await prisma.ownerFactor.findUnique({ where: { userId: req.user.id } }))
-      throw ApiError.conflict('Two-step sign-in is already enabled.');
-    if (!req.body.secret) return success(res, { secret: beginEnrollment() });
-    const input = parse(
-      z.object({
-        secret: z.string().regex(/^[A-Z2-7]{32}$/),
-        code: z.string().regex(/^\d{6}$/),
-        newPassword: z
-          .string()
-          .min(14)
-          .refine(
-            (s) => Buffer.byteLength(s) <= 72 && s !== req.body.password,
-            'Choose a different password up to 72 bytes long.'
-          ),
-      }),
-      req.body
-    );
-    const { user, recovery } = await enroll(req.user, input.secret, input.code, input.newPassword);
-    success(res, { token: signToken(user.id, user.role, user.sessionVersion), recovery });
-  })
-);
 router.put(
   '/password/:userId',
   loginLimiter,
   asyncHandler(async (req, res) => {
     const input = parse(
-      z
-        .object({
-          password: z.string(),
-          newPassword: z
-            .string()
-            .min(14)
-            .refine((s) => Buffer.byteLength(s) <= 72, 'Choose a password of up to 72 bytes.'),
-        })
-        .strict(),
+      z.object({
+        newPassword: z
+          .string()
+          .min(14)
+          .refine((s) => Buffer.byteLength(s) <= 72, 'Choose a password of up to 72 bytes.'),
+      }),
       req.body
     );
-    await confirmPassword(req.user, input.password);
-    if (input.newPassword === input.password)
-      throw ApiError.badRequest('Choose a separate employee password.');
+    await checkStaffPassword(req.user, input.newPassword);
     const passwordHash = await bcrypt.hash(input.newPassword, 12);
     await atomic(async (tx) => {
       const userId = req.params.userId;
@@ -252,17 +218,11 @@ router.put(
 );
 router.post(
   '/switch',
-  loginLimiter,
   asyncHandler(async (req, res) => {
     const next = parse(z.boolean(), req.body.enabled);
-    await confirmPassword(req.user, req.body.password);
     await atomic(async (tx) => {
-      if (next) {
-        if (process.env.ACCESS_LOCKDOWN === '1')
-          throw ApiError.forbidden('Staff access is locked on the server.');
-        if (await tx.user.count({ where: { role: 'OWNER', isActive: true, ownerFactor: null } }))
-          throw ApiError.badRequest('All active owners must finish two-step setup first.');
-      }
+      if (next && process.env.ACCESS_LOCKDOWN === '1')
+        throw ApiError.forbidden('Staff access is locked on the server.');
       await tx.accessSwitch.upsert({
         where: { id: 1 },
         create: { id: 1, enabled: next },
@@ -317,19 +277,16 @@ async function verifyEmployee(tx: DB, employeeId: string, userId: string) {
 }
 router.put(
   '/profile/:userId',
-  loginLimiter,
   asyncHandler(async (req, res) => {
     const data = parse(
       draft
         .extend({
           revision: z.number().int().nonnegative(),
-          reason: z.string().max(250),
-          password: z.string(),
+          reason: z.string().max(250).default(''),
         })
-        .strict(),
+        .strip(),
       req.body
     );
-    await confirmPassword(req.user, data.password);
     const userId = req.params.userId;
     const result = await atomic(async (tx) => {
       const user = await tx.user.findUnique({

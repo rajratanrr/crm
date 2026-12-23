@@ -291,6 +291,8 @@ export const formatDate = (date: string | Date | null | undefined): string => {
 export const interactionApi = { create: (data: any) => api.post('/customers/interaction', data) };
 
 export const userAccountApi = {
+  changeOwnPassword: (password: string, newPassword: string) =>
+    api.put("/auth/password", { password, newPassword }),
   getAll: () => api.get("/auth/users"),
   create: (data: any) => api.post("/auth/register", data),
   toggleStatus: (id: string) => api.patch(`/auth/users/${id}/toggle`), 

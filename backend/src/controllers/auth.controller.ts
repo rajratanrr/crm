@@ -1,4 +1,4 @@
-import { atomic, log, toggleAccount, verifyFactor } from '../access/security';
+import { atomic, log, toggleAccount, checkStaffPassword } from '../access/security';
 import { prisma } from '../lib/prisma';
 import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
@@ -31,8 +31,7 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
   if (!user.isActive)
     throw ApiError.forbidden('Account has been deactivated. Please contact an administrator.');
 
-  const version = user.role === 'OWNER' ? await verifyFactor(user, req.body.code) : user.sessionVersion;
-  const token = signToken(user.id, user.role, version);
+  const token = signToken(user.id, user.role, user.sessionVersion);
 
   res.json({
     success: true,
@@ -41,6 +40,30 @@ export const login = asyncHandler(async (req: Request, res: Response) => {
       user: { id: user.id, name: user.name, email: user.email, role: user.role, phone: user.phone },
     },
   });
+});
+
+// Optional self-service change. Permission edits never need the owner's password.
+export const changeOwnerPassword = asyncHandler(async (req: AuthRequest, res: Response) => {
+  const actor = req.user!;
+  const { password, newPassword } = req.body;
+  const owner = await prisma.user.findUnique({
+    where: { id: actor.id },
+    select: { passwordHash: true },
+  });
+  if (!owner || !(await bcrypt.compare(password, owner.passwordHash)))
+    throw ApiError.forbidden('Your current password is incorrect.');
+  if (await bcrypt.compare(newPassword, owner.passwordHash))
+    throw ApiError.badRequest('Choose a different password.');
+  const passwordHash = await bcrypt.hash(newPassword, 12);
+  await atomic(async (tx) => {
+    const changed = await tx.user.updateMany({
+      where: { id: actor.id, role: 'OWNER', isActive: true, sessionVersion: actor.sessionVersion },
+      data: { passwordHash, sessionVersion: { increment: 1 } },
+    });
+    if (!changed.count) throw ApiError.unauthorized('Sign in again to change your password.');
+    await log(tx, actor, actor.name, 'Changed own password');
+  });
+  res.json({ success: true });
 });
 
 export const register = asyncHandler(async (req: AuthRequest, res: Response) => {
@@ -59,6 +82,7 @@ export const register = asyncHandler(async (req: AuthRequest, res: Response) => 
     throw ApiError.badRequest('Password must be at least 8 characters long');
   }
 
+  await checkStaffPassword(req.user, password);
   const passwordHash = await bcrypt.hash(password, 12);
 
   const user = await atomic(async (tx) => {

@@ -113,8 +113,11 @@ export async function enabled(tx: DB) {
     process.env.ACCESS_LOCKDOWN !== '1' && !!(await tx.accessSwitch.findUnique({ where: { id: 1 } }))?.enabled
   );
 }
-export async function access(tx: DB, actor: Identity): Promise<Access | null> {
-  if (actor.role === 'OWNER' || !(await enabled(tx))) return null;
+export async function access(
+  tx: DB,
+  actor: Identity
+): Promise<{ who: Access; state: 'active' } | { who: null; state: 'suspended' | 'unlinked' }> {
+  if (actor.role === 'OWNER' || !(await enabled(tx))) return { who: null, state: 'suspended' };
   const profile = await tx.accessProfile.findUnique({
     where: { userId: actor.id },
     include: {
@@ -127,13 +130,16 @@ export async function access(tx: DB, actor: Identity): Promise<Access | null> {
     !profile.user.isActive ||
     actor.sessionVersion !== profile.user.sessionVersion
   )
-    return null;
-  return { userId: actor.id, employeeId: profile.employeeId, rules: parse(rules, profile.rules) as Policy };
+    return { who: null, state: 'unlinked' };
+  return {
+    who: { userId: actor.id, employeeId: profile.employeeId, rules: parse(rules, profile.rules) as Policy },
+    state: 'active',
+  };
 }
 export async function requireAccess(tx: DB, actor: Identity) {
-  const opts = await access(tx, actor);
-  if (!opts) throw denied();
-  return opts;
+  const { who } = await access(tx, actor);
+  if (!who) throw denied();
+  return who;
 }
 export function check(who: Access, d: Domain, k: Section, a: string) {
   if (!who?.rules[d]?.[k]?.includes(a)) throw denied();

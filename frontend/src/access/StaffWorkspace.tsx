@@ -407,7 +407,11 @@ export default function StaffWorkspace() {
                 ? 'Loading…'
                 : me.error
                   ? message(me.error)
-                  : 'No sections are available. Your studio owner can review your access.'}
+                  : me.data?.state === 'suspended'
+                    ? 'Staff access is off. Ask your owner to activate staff access in Employee access.'
+                    : me.data?.state === 'unlinked'
+                      ? 'Ask your owner to link this login to your active crew profile in Employee access.'
+                      : 'No sections are available. Ask your owner to choose your permissions in Employee access.'}
             </p>
             <p className="mt-2 text-slate-500">{user!.email}</p>
           </div>
