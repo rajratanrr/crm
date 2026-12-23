@@ -64,7 +64,9 @@ export default function TeamBookingPage() {
     notes: '',
   });
 
+  const latestLoad = useRef(0);
   const loadData = async () => {
+    const request = ++latestLoad.current;
     try {
       const [empRes, evtRes, projRes] = await Promise.all([
         employeeApi.getAll({ domain: 'WEDDING' }),
@@ -72,6 +74,7 @@ export default function TeamBookingPage() {
         projectApi.getAll({ type: 'WEDDING' }),
       ]);
 
+      if (request !== latestLoad.current) return;
       const allProjects = projRes.data?.data || [];
       const weddingProjects = allProjects.filter(
         (p: any) =>
@@ -89,6 +92,15 @@ export default function TeamBookingPage() {
       setEmployees(empRes.data?.data || []);
       setEvents(weddingEvents);
       setProjects(weddingProjects);
+      setForm(current => {
+        if (current.projectId && !weddingProjectIds.has(current.projectId)) {
+          return { ...current, projectId: '', eventId: '' };
+        }
+        if (current.eventId && !weddingEvents.some((ev: any) => ev.id === current.eventId)) {
+          return { ...current, eventId: '' };
+        }
+        return current;
+      });
     } catch (err) {
       console.error('Failed to load team booking data', err);
     } finally {
@@ -99,6 +111,10 @@ export default function TeamBookingPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  useEffect(() => {
+    if (showModal) loadData();
+  }, [showModal]);
 
   useAutoSync(loadData);
 
@@ -143,6 +159,7 @@ export default function TeamBookingPage() {
       });
       loadData();
     } catch (err: any) {
+      if (err?.response?.status === 404) loadData();
       toast.error(err?.response?.data?.message || 'Failed to assign team member');
     } finally {
       setSubmitting(false);

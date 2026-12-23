@@ -12,7 +12,7 @@
     "db:seed": "prisma db seed",
     "db:studio": "prisma studio",
     "db:reset": "prisma migrate reset",
-    "db:upgrade": "prisma db execute --file prisma/changes/20261222_issue_fixes.sql --schema prisma/schema.prisma",
+    "db:upgrade": "prisma db execute --file prisma/changes/20261222_issue_fixes.sql --schema prisma/schema.prisma && prisma db execute --file prisma/changes/20261223_project_events.sql --schema prisma/schema.prisma",
     "prestart": "npm run db:upgrade",
     "predev": "npm run db:upgrade",
     "test": "tsx --test tests/*.test.ts"

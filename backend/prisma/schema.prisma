@@ -381,7 +381,7 @@ model Event {
   updatedAt           DateTime    @updatedAt
 
   customer     Customer          @relation(fields: [customerId], references: [id])
-  project      Project?          @relation(fields: [projectId], references: [id])
+  project      Project?          @relation(fields: [projectId], references: [id], onDelete: Cascade)
   subEvents    EventSubEvent[]
   contracts    Contract[]
   assignments  EventAssignment[]
@@ -590,7 +590,7 @@ model EventAssignment {
   status     AssignmentStatus @default(ASSIGNED)
   notes      String?          @db.Text
 
-  event    Event    @relation(fields: [eventId], references: [id])
+  event    Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
   employee Employee @relation(fields: [employeeId], references: [id])
 
   @@unique([eventId, employeeId])

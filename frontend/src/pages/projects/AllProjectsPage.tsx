@@ -215,7 +215,7 @@ export default function AllProjectsPage({ defaultType }: { defaultType?: 'WEDDIN
   };
 
   const handleDelete = async (id: string, name: string) => {
-    if (!window.confirm(`Are you sure you want to delete project "${name}"?`)) return;
+    if (!window.confirm(`Delete project "${name}" and its events and crew assignments? This cannot be undone.`)) return;
     try {
       await projectApi.delete(id);
       toast.success('Project deleted');

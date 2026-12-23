@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { useAutoSync } from '../src/hooks/useAutoSync';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
@@ -118,6 +119,36 @@ describe('reported CRM workflows', () => {
     expect(screen.getByRole('status').textContent).toContain('No deliverables match');
     await user.click(screen.getByRole('button', { name: 'Clear' }));
     expect(screen.getByText('Couple Two')).toBeTruthy();
+  });
+
+  it('clears a deleted project and event from an open crew picker while keeping standalone events', async () => {
+    const user = userEvent.setup();
+    render(<TeamBookingPage />);
+    await user.click(await screen.findByRole('button', { name: /Book Crew Member/ }));
+    const modal = within(screen.getByRole('dialog'));
+    const [project, event] = modal.getAllByRole('combobox') as HTMLSelectElement[];
+    await user.selectOptions(project, wedding.id);
+    await user.selectOptions(event, events[0].id);
+    expect(event.value).toBe(events[0].id);
+    const standalone = { ...events[1], id: 'single', projectId: null, project: null, eventName: 'Standalone' };
+    vi.mocked(projectApi.getAll).mockResolvedValue(response([]) as any);
+    vi.mocked(eventApi.getAll).mockResolvedValue(response([standalone]) as any);
+    const refresh = vi.mocked(useAutoSync).mock.lastCall![0];
+    await act(async () => { await refresh(); });
+    expect(project.value).toBe('');
+    expect(event.value).toBe('');
+    expect(modal.queryByRole('option', { name: /Sangeet/ })).toBeNull();
+    expect(modal.getByRole('option', { name: /Standalone/ })).toBeTruthy();
+  });
+
+  it('keeps the wedding visible when project deletion fails', async () => {
+    const { useStore } = await vi.importActual<any>('../src/wedding/store');
+    useStore.setState({ projects: [wedding] });
+    vi.mocked(projectApi.delete).mockRejectedValueOnce(new Error('Delete failed'));
+    await expect(useStore.getState().deleteProject(wedding.id)).rejects.toThrow('Delete failed');
+    expect(useStore.getState().projects).toEqual([wedding]);
+    await useStore.getState().deleteProject(wedding.id);
+    expect(useStore.getState().projects).toEqual([]);
   });
 
   it('submits separate sets of assignment roles for each selected employee', async () => {

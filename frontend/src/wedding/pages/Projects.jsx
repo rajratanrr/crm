@@ -1,6 +1,7 @@
 import { motion } from 'framer-motion'
 import { Plus, MapPin, Calendar as CalIcon, Package, Pencil, Trash2 } from 'lucide-react'
 import { useStore } from '../store'
+import toast from 'react-hot-toast'
 
 const statusStyle = {
   LEAD: 'bg-slate-100 text-slate-700',
@@ -20,8 +21,14 @@ const statusStyle = {
 export default function Projects({ onCreate, onEdit }) {
   const { projects, clients, deleteProject } = useStore()
 
-  const remove = (project) => {
-    if (window.confirm(`Delete ${project.name}? This will remove the project and its schedules.`)) deleteProject(project.id)
+  const remove = async (project) => {
+    if (!window.confirm(`Delete ${project.name}? This will remove the project, its events and crew assignments.`)) return
+    try {
+      await deleteProject(project.id)
+      toast.success('Project and events deleted')
+    } catch (err) {
+      toast.error(err?.response?.data?.message || 'Failed to delete project')
+    }
   }
 
   const weddingProjects = projects.filter((p) => p.projectType === 'WEDDING' || (!p.projectType && !p.name?.toLowerCase().includes('shoot')));

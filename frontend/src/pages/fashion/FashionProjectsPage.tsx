@@ -500,7 +500,7 @@ export default function FashionProjectsPage() {
   };
 
   const handleDeleteProject = async (id: string, name: string) => {
-    if (!window.confirm(`Delete project "${name}"? This cannot be undone.`)) return;
+    if (!window.confirm(`Delete project "${name}" and its events and crew assignments? This cannot be undone.`)) return;
     try {
       await projectApi.delete(id);
       toast.success('Project deleted');

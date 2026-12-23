@@ -361,13 +361,9 @@ export const useStore = create((set, get) => ({
   },
 
   deleteProject: async (id) => {
+    await projectApi.delete(id);
     set((s) => ({ projects: s.projects.filter((p) => p.id !== id) }));
-    try {
-      await projectApi.delete(id);
-      setTimeout(() => get().fetchFromDb(), 300);
-    } catch (err) {
-      console.error('Failed to delete project in PostgreSQL database:', err?.response?.data || err);
-    }
+    await get().fetchFromDb();
   },
 
   // ==========================================

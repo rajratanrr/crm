@@ -210,6 +210,43 @@ test('wedding contact, schedule times, requirements and distinct crew roles surv
   assert.equal(emptied.deliverables.length, 0);
 });
 
+test('project deletion removes its events and crew everywhere, preserving other shoots for the same client', async () => {
+  const client = await customer('WEDDING');
+  const create = (name: string) => api('/projects', 'POST', {
+    name, projectType: 'WEDDING', customerId: client.id,
+    weddingDetails: {
+      clientPhone: client.phone, deliverables: [],
+      schedules: [{ name: 'Wedding', date: '2027-06-23' }, { name: 'Haldi', date: '2027-06-30' }],
+    },
+  }, token, 201);
+  const project = await create('Deleted wedding');
+  const other = await create('Another wedding');
+  const standalone = await prisma.event.create({ data: {
+    customerId: client.id, eventName: 'Wedding', eventType: 'WEDDING',
+    startDate: new Date('2027-06-23'), eventCode: 'TEST-' + randomUUID().slice(0, 20),
+  } });
+  const crew = await prisma.employee.create({ data: { name: 'Shared crew', role: 'PHOTOGRAPHER' } });
+  employees.push(crew.id);
+  const ids = project.events.map((event: any) => event.id);
+  assert.equal(ids.length, 2);
+  for (const eventId of [...ids, other.events[0].id]) {
+    await prisma.eventAssignment.create({ data: { eventId, employeeId: crew.id } });
+  }
+  await prisma.eventSubEvent.create({ data: { name: 'Ceremony', eventId: ids[0] } });
+  await api('/projects/' + project.id, 'DELETE');
+  assert.equal(await prisma.event.count({ where: { id: { in: ids } } }), 0);
+  assert.equal(await prisma.eventSubEvent.count({ where: { eventId: { in: ids } } }), 0);
+  const assignments = await prisma.eventAssignment.findMany({ where: { employeeId: crew.id } });
+  assert.deepEqual(assignments.map((a: any) => a.eventId), [other.events[0].id]);
+  for (const path of ['/events?limit=100', '/events/calendar?start=2027-06-01&end=2027-06-30']) {
+    const rows = (await api(path)).filter((event: any) => event.customerId === client.id);
+    assert.deepEqual(rows.map((e: any) => e.id).sort(), [standalone.id, ...other.events.map((e: any) => e.id)].sort());
+  }
+  await api('/events/' + ids[0] + '/assignments', 'PUT', {
+    assignments: [{ employeeId: crew.id, role: 'PHOTOGRAPHER' }],
+  }, token, 404);
+});
+
 test('calendar supplies all events beyond the former first-page limit; deliverable search finds project and client', async () => {
   const client = await customer('WEDDING');
   const project = await api('/projects', 'POST', { name: `Searchable ${run}`, customerId: client.id, budget: 1000, projectType: 'WEDDING' }, token, 201);
@@ -364,6 +401,29 @@ test('the additive database upgrade is repeatable and preserves existing project
     assert.equal(event.eventName, 'Existing wedding');
     assert.deepEqual(event.requirements, []);
     assert.equal(assignment.role, 'PHOTOGRAPHER');
+    await tx.$executeRawUnsafe(`DROP SCHEMA "${schema}" CASCADE`);
+  });
+});
+
+test('upgrading existing foreign keys twice preserves rows and cascades direct project deletes', async () => {
+  const schema = `cascade_${randomUUID().replaceAll('-', '')}`;
+  const sql = readFileSync(path.resolve('prisma/changes/20261223_project_events.sql'), 'utf8');
+  await prisma.$transaction(async (tx: any) => {
+    await tx.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);
+    await tx.$executeRawUnsafe(`SET LOCAL search_path TO "${schema}"`);
+    await tx.$executeRawUnsafe('CREATE TABLE projects (id integer PRIMARY KEY)');
+    await tx.$executeRawUnsafe('CREATE TABLE events (id integer PRIMARY KEY, "projectId" integer REFERENCES projects ON DELETE SET NULL)');
+    await tx.$executeRawUnsafe('CREATE TABLE event_assignments (id integer PRIMARY KEY, "eventId" integer REFERENCES events ON DELETE RESTRICT)');
+    await tx.$executeRawUnsafe('INSERT INTO projects VALUES (1), (2)');
+    await tx.$executeRawUnsafe('INSERT INTO events VALUES (1, 1), (2, 2), (3, NULL)');
+    await tx.$executeRawUnsafe('INSERT INTO event_assignments VALUES (1, 1), (2, 2), (3, 3)');
+    await tx.$executeRawUnsafe(sql);
+    await tx.$executeRawUnsafe(sql);
+    const rows = () => tx.$queryRawUnsafe('SELECT id FROM event_assignments ORDER BY id');
+    assert.deepEqual(await rows(), [{ id: 1 }, { id: 2 }, { id: 3 }]);
+    await tx.$executeRawUnsafe('DELETE FROM projects WHERE id = 1');
+    assert.deepEqual(await rows(), [{ id: 2 }, { id: 3 }]);
+    assert.deepEqual(await tx.$queryRawUnsafe('SELECT id FROM events ORDER BY id'), [{ id: 2 }, { id: 3 }]);
     await tx.$executeRawUnsafe(`DROP SCHEMA "${schema}" CASCADE`);
   });
 });

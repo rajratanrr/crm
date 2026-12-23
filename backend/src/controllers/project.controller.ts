@@ -156,8 +156,9 @@ export const deleteProject = asyncHandler(async (req: Request, res: Response) =>
     await tx.fashionGarmentRequirement.deleteMany({ where: { projectId: id } });
     await tx.fashionProjectModel.deleteMany({ where: { projectId: id } });
 
-    // 8. Unlink events
-    await tx.event.updateMany({ where: { projectId: id }, data: { projectId: null } });
+    // Remove only this project's schedules, including on databases still using SET NULL.
+    await tx.eventAssignment.deleteMany({ where: { event: { projectId: id } } });
+    await tx.event.deleteMany({ where: { projectId: id } });
 
     // 9. Delete project
     await tx.project.delete({ where: { id } });
