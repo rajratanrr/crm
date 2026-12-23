@@ -1,5 +1,6 @@
+import { useMemo, useState } from 'react'
 import { motion } from 'framer-motion'
-import { Plus, MapPin, Calendar as CalIcon, Package, Pencil, Trash2 } from 'lucide-react'
+import { Plus, MapPin, Calendar as CalIcon, Package, Pencil, Trash2, Search } from 'lucide-react'
 import { useStore } from '../store'
 import toast from 'react-hot-toast'
 
@@ -20,6 +21,7 @@ const statusStyle = {
 
 export default function Projects({ onCreate, onEdit }) {
   const { projects, clients, deleteProject } = useStore()
+  const [search, setSearch] = useState('')
 
   const remove = async (project) => {
     if (!window.confirm(`Delete ${project.name}? This will remove the project, its events and crew assignments.`)) return
@@ -31,7 +33,25 @@ export default function Projects({ onCreate, onEdit }) {
     }
   }
 
-  const weddingProjects = projects.filter((p) => p.projectType === 'WEDDING' || (!p.projectType && !p.name?.toLowerCase().includes('shoot')));
+  const weddingProjects = useMemo(() => {
+    const clientsById = new Map(clients.map(client => [client.id, client]))
+    return projects
+      .filter(p => p.projectType === 'WEDDING' || (!p.projectType && !p.name?.toLowerCase().includes('shoot')))
+      .map(project => {
+        const client = clientsById.get(project.clientId)
+        const clientName = [client?.brideName, client?.groomName].filter(Boolean).join(' & ')
+          || project.rawProject?.customer?.fullName || 'Client'
+        const phone = project.clientPhone || client?.phone
+        const email = project.clientEmail || client?.email
+        const keywords = [
+          project.name, clientName, project.weddingDate, project.venue, email, String(phone || '').replace(/\D/g, ''),
+        ].join(' ').toLowerCase()
+        return { project, clientName, phone, email, keywords }
+      })
+  }, [projects, clients])
+
+  const terms = search.toLowerCase().split(/[\s&]+/).filter(term => term && term !== 'and')
+  const matches = weddingProjects.filter(({ keywords }) => terms.every(term => keywords.includes(term)))
 
   return (
     <div className="p-6 lg:p-8 max-w-[1600px] mx-auto">
@@ -43,15 +63,27 @@ export default function Projects({ onCreate, onEdit }) {
         <button onClick={onCreate} className="btn-primary"><Plus size={15}/> Create Project</button>
       </div>
 
+      <div className="mb-5 flex flex-wrap items-center gap-3">
+        <div className="relative min-w-0 flex-1">
+          <Search size={17} aria-hidden="true" className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" />
+          <input type="search" aria-label="Search wedding projects" className="input pl-10"
+            placeholder="Search by project, couple, phone, venue or date"
+            value={search} onChange={event => setSearch(event.target.value)} />
+        </div>
+        {search && <button type="button" className="btn-outline" onClick={() => setSearch('')}>Clear</button>}
+        <span role="status" className="w-full text-sm text-gray-500 sm:w-auto">
+          {terms.length > 0 ? `${matches.length} of ` : ''}{weddingProjects.length} {weddingProjects.length === 1 ? 'project' : 'projects'}
+        </span>
+      </div>
+
+      {weddingProjects.length > 0 && matches.length === 0 && (
+        <p className="card p-8 text-center text-gray-500">No wedding projects match your search.</p>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-        {weddingProjects.map((p) => {
-          const client = clients.find((c) => c.id === p.clientId)
+        {matches.map(({ project: p, clientName, phone, email }) => {
           const budget = Number(p.totalBudget) || 0
           const paid = Number(p.amountPaid) || 0
           const pct = budget > 0 ? Math.min(100, Math.round((paid / budget) * 100)) : 0
-          const clientName = client?.brideName
-            ? `${client.brideName}${client.groomName ? ` & ${client.groomName}` : ''}`
-            : (p.rawProject?.customer?.fullName || 'Client')
 
           return (
             <motion.div key={p.id} layout whileHover={{ y: -3 }} className="card p-5 hover:shadow-card transition-shadow flex flex-col justify-between">
@@ -83,8 +115,8 @@ export default function Projects({ onCreate, onEdit }) {
                       <MapPin size={13} className="text-gray-400 shrink-0"/> <span>{p.venue}</span>
                     </div>
                   )}
-                  {(p.clientPhone || client?.phone) && <p>Contact: <a className="text-blue-600 hover:underline" href={`tel:${p.clientPhone || client.phone}`}>{p.clientPhone || client.phone}</a></p>}
-                  {(p.clientEmail || client?.email) && <p className="break-all">{p.clientEmail || client.email}</p>}
+                  {phone && <p>Contact: <a className="text-blue-600 hover:underline" href={`tel:${phone}`}>{phone}</a></p>}
+                  {email && <p className="break-all">{email}</p>}
                   {(p.events || []).length > 0 && <details className="pt-2">
                     <summary className="cursor-pointer font-semibold text-brand-700">Shoot schedules & crew</summary>
                     <div className="space-y-3 mt-2">

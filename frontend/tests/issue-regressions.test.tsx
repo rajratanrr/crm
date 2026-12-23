@@ -11,6 +11,7 @@ import SettingsPage from '../src/pages/SettingsPage';
 import InvoicesPage from '../src/pages/invoices/InvoicesPage';
 import AllProjectsPage from '../src/pages/projects/AllProjectsPage';
 import Deliverables from '../src/wedding/pages/Deliverables';
+import WeddingProjects from '../src/wedding/pages/Projects';
 import CreateProject from '../src/wedding/pages/CreateProject';
 import { projectApi, eventApi, customerApi, employeeApi, fashionBookingApi, modelApi, userAccountApi, invoiceApi, contractApi, paymentApi, leadApi } from '../src/services/api';
 
@@ -101,6 +102,30 @@ describe('reported CRM workflows', () => {
     expect(agenda.textContent).toContain('Review Photographer (CANDID PHOTOGRAPHER)');
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('filters wedding cards by project, couple in either order, contact, venue and date', async () => {
+    state.store.clients = [{ id: 'pair', brideName: 'Riya', groomName: 'Arjun', phone: '91234 56789' }];
+    const project = { ...wedding, name: 'Winter celebration', clientId: 'pair', venue: 'Lake Palace', weddingDate: '2027-01-12' };
+    state.store.projects = [project, { ...wedding, id: 'second', name: 'Beach wedding' }, fashion];
+    const user = userEvent.setup();
+    const onEdit = vi.fn();
+    render(<WeddingProjects onEdit={onEdit} onCreate={vi.fn()} />);
+    const search = screen.getByRole('searchbox', { name: 'Search wedding projects' });
+    for (const query of ['winTer', 'Arjun and RIYA', '34567', 'lake', '2027-01']) {
+      await user.clear(search);
+      await user.type(search, query);
+      expect(screen.getByRole('status').textContent).toBe('1 of 2 projects');
+      expect(screen.getByText(project.name)).toBeTruthy();
+      expect(screen.queryByText('Beach wedding')).toBeNull();
+    }
+    await user.click(screen.getByRole('button', { name: 'Edit Winter celebration' }));
+    expect(onEdit).toHaveBeenCalledWith(project);
+    await user.type(search, 'xyz');
+    expect(screen.getByText('No wedding projects match your search.')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    expect(screen.getByText('Beach wedding')).toBeTruthy();
+    expect(screen.queryByText(fashion.name)).toBeNull();
   });
 
   it('searches wedding deliverables and automatically reveals matching items', async () => {
