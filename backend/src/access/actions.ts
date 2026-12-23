@@ -29,6 +29,10 @@ import {
   parse,
   denied,
   contractDomain,
+  assignedProjects,
+  assignedParents,
+  projectWorkFilter,
+  models,
 } from './policy';
 import { DB, Identity, log } from './security';
 import { ApiError } from '../utils/ApiError';
@@ -76,12 +80,17 @@ async function choicesFor(tx: DB, who: Access, d: Domain, k: Section, a: string)
   const projects = async () => {
     check(who, d, 'project', 'v');
     return tx.project.findMany({
-      where: { AND: [await scope(tx, who, d, 'project'), { status: { not: 'CANCELLED' } }] },
-      select: { id: true, name: true },
+      where: await assignedProjects(tx, who, d),
+      select: { id: true, name: true, projectNumber: true },
       orderBy: byName,
     });
   };
-  const projectField = async () => select('projectId', 'Project', await projects());
+  const projectField = async () =>
+    select(
+      'projectId',
+      'Assigned project',
+      (await projects()).map((p) => ({ id: p.id, name: p.name + ' · ' + p.projectNumber }))
+    );
   if (a === 's') {
     if (k === 'leads') {
       const users = await tx.user.findMany({
@@ -192,9 +201,7 @@ async function choicesFor(tx: DB, who: Access, d: Domain, k: Section, a: string)
     case 'pay': {
       if (!add) return paymentFields;
       const rows = await tx.project.findMany({
-        where: {
-          AND: [{ status: { not: 'CANCELLED' } }, await scope(tx, who, d, 'project', all(who, d, k))],
-        },
+        where: await assignedProjects(tx, who, d),
         select: { id: true, name: true, projectNumber: true },
         orderBy: byName,
       });
@@ -219,7 +226,8 @@ async function choicesFor(tx: DB, who: Access, d: Domain, k: Section, a: string)
         where: {
           ...contractDomain(d),
           status: { not: 'CANCELLED' },
-          ...(!all(who, d, k) && { project: await scope(tx, who, d, 'project', false) }),
+          ...(await assignedParents(tx, who, d)).contract,
+          ...(!all(who, d, k) && { projectId: { not: null } }),
         },
         select: { id: true, contractNumber: true, customer: { select: { fullName: true } } },
       });
@@ -276,24 +284,6 @@ function validateFields(fields: Input[], value: unknown) {
   return parse(z.object(shape).strict(), value);
 }
 
-const models: Partial<Record<Section, string>> = {
-  project: 'project',
-  events: 'event',
-  crew: 'event',
-  manage: 'task',
-  tasks: 'task',
-  delivery: 'deliverable',
-  leads: 'lead',
-  clients: 'customer',
-  staff: 'employee',
-  attendance: 'attendance',
-  models: 'model',
-  packages: 'package',
-  pay: 'payment',
-  invoices: 'invoice',
-  expenses: 'expense',
-};
-
 export async function link(
   tx: DB,
   d: Domain,
@@ -325,7 +315,13 @@ export async function modify(
   check(who, d, k, a);
   const model = tx[models[k]];
   if (!model) throw denied();
-  const old = id ? await model.findFirst({ where: { AND: [{ id }, await scope(tx, who, d, k)] } }) : null;
+  // Validate against current assignments inside the write transaction, even
+  // if the employee opened the form while they still had access.
+  const old = id
+    ? await model.findFirst({
+        where: { id, AND: [await scope(tx, who, d, k), (await projectWorkFilter(tx, who, d, k)) ?? {}] },
+      })
+    : null;
   if ((a === 'a') !== !id || (id && !old)) throw denied();
   if (k === 'crew' && a === 's' && values && typeof values === 'object' && 'remove' in values) {
     const { remove } = parse(z.object({ remove: z.string().min(1) }).strict(), values);
@@ -417,7 +413,8 @@ export async function modify(
     } else {
       await model.update({ where: { id }, data });
     }
-    if (a === 'a' && !all(who, d, k) && linkable.includes(k)) await link(tx, d, k, id, who.employeeId);
+    if (a === 'a' && linkable.includes(k) && (k === 'project' || !all(who, d, k)))
+      await link(tx, d, k, id, who.employeeId);
   }
   await log(tx, actor, k, { a: 'Added', e: 'Edited', s: 'Assigned' }[a], {
     id,

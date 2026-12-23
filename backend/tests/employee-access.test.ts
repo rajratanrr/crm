@@ -282,14 +282,87 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       await call(worker, 'access/records?domain=FASHION&section=models', undefined, 403);
     }
   );
+  const created = await db.project.findFirstOrThrow({ where: { name: 'New project' } });
+  const hidden = await db.project.create({
+    data: {
+      name: 'Wedding C',
+      projectNumber: 'C',
+      customerId,
+      functions: 'Private brief',
+      budget: 10000,
+      notes: 'Internal notes',
+    },
+  });
+  const projectLink = (remove: boolean) =>
+    call(
+      boss,
+      'access/links',
+      { domain: d, section: 'project', employeeId, recordId: hidden.id, remove },
+      200,
+      'PUT'
+    );
+  const projects = () => call(worker, records('project'));
+  const card = async (id: string) => (await projects()).find((r: any) => r.id === id);
+  await t.test('department directory, assignment flags, private briefs, preview and revocation', async () => {
+    const grants = { project: 'vex' };
+    await save(grants);
+    const rows = await projects();
+    assert.equal(rows.length, 3);
+    assert.ok(!rows.some((r: any) => r.id === f.id));
+    assert.equal((await card(created.id)).projectAssigned, true);
+    assert.equal((await card(p.id)).projectAssigned, true);
+    assert.deepEqual(await card(hidden.id), {
+      id: hidden.id,
+      name: hidden.name,
+      status: hidden.status,
+      projectNumber: 'C',
+      projectAssigned: false,
+    });
+    assert.doesNotMatch(
+      JSON.stringify(rows),
+      /Internal notes|Private brief|phone|budget|0000000123|email|customerId/
+    );
+    assert.deepEqual(
+      await call(boss, 'access/preview', {
+        employeeId,
+        userId: staff.id,
+        rules: { WEDDING: grants, FASHION: {} },
+        domain: d,
+        section: 'project',
+      }),
+      rows
+    );
+    await call(
+      worker,
+      'access/links',
+      { domain: d, section: 'project', employeeId, recordId: hidden.id, remove: false },
+      403,
+      'PUT'
+    );
+    await write('project', 'e', { name: 'Not permitted' }, hidden.id, 403);
+    await write('project', 'e', { name: 'Not permitted' }, f.id, 403);
+    await write('project', 'e', { name: 'Not permitted', projectAssigned: true }, hidden.id, 403);
+    await write('project', 'a', { name: 'Not permitted', customerId }, undefined, 403);
+    await projectLink(false);
+    assert.equal((await card(hidden.id)).functions, 'Private brief');
+    assert.equal((await card(hidden.id)).projectAssigned, true);
+    await write('project', 'e', { name: 'Changed by assignee' }, hidden.id);
+    await save({ project: 'v' });
+    await write('project', 'e', { name: 'No Edit permission' }, hidden.id, 403);
+    await save(grants);
+    await projectLink(true);
+    assert.equal((await card(hidden.id)).projectAssigned, false);
+    assert.equal((await card(hidden.id)).functions, undefined);
+    await write('project', 'e', { name: 'Stale form' }, hidden.id, 403);
+    assert.equal((await card(hidden.id)).name, 'Changed by assignee');
+    const csv = await call(worker, records('project', '&export=1'));
+    assert.deepEqual(csv.map((r: any) => r.id).sort(), [created.id, p.id].sort());
+    assert.ok(csv.every((r: any) => !('projectAssigned' in r)));
+  });
   await t.test('all-project visibility cannot expand assigned payment privileges', async () => {
-    const hidden = await db.project.findFirstOrThrow({ where: { name: 'New project' } });
     await save({ project: 'v*', pay: 'va' });
     const fields = await call(worker, 'access/fields?domain=WEDDING&section=pay&action=a');
-    assert.deepEqual(
-      fields[0].options.map((row: any) => row.id),
-      [p.id]
-    );
+    assert.deepEqual(fields[0].options.map((row: any) => row.id).sort(), [p.id, created.id].sort());
     await write(
       'pay',
       'a',
@@ -298,6 +371,150 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       400
     );
     assert.equal(await db.payment.count({ where: { projectId: hidden.id } }), 0);
+  });
+  await t.test('All records still requires a project assignment for linked work and exports', async () => {
+    const showAll = {
+      project: 'vex*',
+      events: 'vaex*',
+      crew: 'vsx*',
+      tasks: 've*',
+      manage: 'vaesx*',
+      delivery: 'vaesx*',
+      pay: 'vaex*',
+      invoices: 'vaex*',
+    };
+    await save(showAll);
+    const shoot = await createEvent('Other shoot', other.id, hidden.id);
+    const eventId = shoot.id;
+    const otherTask = await db.task.create({ data: { title: 'Other task', eventId, assignedTo: other.id } });
+    const asset = await db.deliverable.create({
+      data: { type: 'ALBUM', projectId: hidden.id, deliveryLink: 'https://example.invalid/private' },
+    });
+    const agreement = await db.contract.create({
+      data: {
+        contractNumber: 'Other agreement',
+        customerId,
+        eventId,
+        projectId: hidden.id,
+        contractDate: new Date(),
+        subtotal: 5000,
+        finalAmount: 5000,
+      },
+    });
+    const contractId = agreement.id;
+    const invoice = await db.invoice.create({
+      data: {
+        invoiceNumber: 'Other invoice',
+        contractId,
+        customerId,
+        issueDate: new Date(),
+        subtotal: 5000,
+        total: 5000,
+      },
+    });
+    const payment = await db.payment.create({
+      data: {
+        contractId,
+        customerId,
+        amount: 500,
+        paymentType: 'INSTALLMENT',
+        paymentStatus: 'PENDING',
+        paymentMethod: 'UPI',
+        paymentDate: new Date(),
+      },
+    });
+    assert.equal((await card(hidden.id)).functions, 'Private brief');
+    assert.equal((await card(hidden.id)).projectAssigned, false);
+    await write('project', 'e', { name: 'Denied' }, hidden.id, 403);
+    for (const [section, id] of Object.entries({
+      crew: eventId,
+      events: eventId,
+      manage: otherTask.id,
+      tasks: otherTask.id,
+      delivery: asset.id,
+      invoices: invoice.id,
+      pay: payment.id,
+    })) {
+      const row = (await call(worker, records(section))).find((r: any) => r.id === id);
+      assert.equal(row.readOnly, true, section);
+      assert.equal(row.bookings, undefined);
+      assert.equal(row.deliveryLink, undefined);
+      if (section !== 'crew') await write(section, 'e', {}, id, 403);
+      if (section !== 'tasks') {
+        assert.ok(!(await call(worker, records(section, '&export=1'))).some((r: any) => r.id === id));
+        if (section !== 'crew') {
+          const fields = await call(worker, 'access/fields?domain=WEDDING&section=' + section + '&action=a');
+          assert.ok(!fields[0].options.some((o: any) => [hidden.id, contractId].includes(o.id)));
+        }
+      }
+    }
+    await write('crew', 's', { employeeId, role: 'Editor' }, eventId, 403);
+    await write('crew', 's', { remove: shoot.assignments[0].id }, eventId, 403);
+    await write('manage', 's', { employeeId }, otherTask.id, 403);
+    await write('delivery', 's', { employeeId, operation: 'ADD' }, asset.id, 403);
+    const projectId = hidden.id;
+    const newTask = { projectId, title: 'New work', priority: 'HIGH', dueDate: '2027-01-20' };
+    await write('manage', 'a', newTask, undefined, 400);
+    await write('events', 'a', { projectId, eventName: 'Other', startDate: '2027-01-20' }, undefined, 400);
+    await write('delivery', 'a', { projectId, type: 'ALBUM', dueDate: '2027-01-20' }, undefined, 400);
+    await write(
+      'pay',
+      'a',
+      { projectId, amount: '99', paymentMethod: 'UPI', paymentDate: '2027-01-18' },
+      undefined,
+      400
+    );
+    await write(
+      'invoices',
+      'a',
+      { contractId, subtotal: 500, discount: 0, tax: 0, issueDate: '2027-01-18' },
+      undefined,
+      400
+    );
+    assert.equal((await card(hidden.id)).projectAssigned, false);
+    await projectLink(false);
+    await write('tasks', 'e', { status: 'IN_PROGRESS' }, otherTask.id);
+    await save({ project: 've', tasks: 've' });
+    // A project assignment never overrides a narrower task-level restriction.
+    await write('tasks', 'e', { status: 'COMPLETED' }, otherTask.id, 403);
+    await projectLink(true);
+    await save({ delivery: 'v*' });
+    const visible = await call(worker, records('delivery'));
+    assert.equal(visible.find((r: any) => r.id === asset.id).deliveryLink, undefined);
+    await save({ tasks: 've*', crew: 'vs*' });
+    await call(worker, records('project'), undefined, 403);
+    await write('tasks', 'e', { status: 'COMPLETED' }, otherTask.id, 403);
+    await write('crew', 's', { employeeId, role: 'Editor' }, eventId, 403);
+  });
+  await t.test('independent assignments count by employee ID, cancelled bookings grant nothing', async () => {
+    await save({ project: 've' });
+    const shoot = await db.event.findUniqueOrThrow({ where: { eventCode: 'Other shoot' } });
+    const eventId = shoot.id;
+    const booking = await db.eventAssignment.create({ data: { employeeId, eventId } });
+    await projectLink(false);
+    const options = await call(boss, 'access/links?domain=WEDDING&section=project&employeeId=' + employeeId);
+    const linked = options.find((r: any) => r.id === hidden.id);
+    assert.ok(linked.assigned && linked.viaWork);
+    await projectLink(true);
+    assert.equal((await card(hidden.id)).projectAssigned, true);
+    await db.eventAssignment.update({ where: { id: booking.id }, data: { status: 'CANCELLED' } });
+    assert.equal((await card(hidden.id)).projectAssigned, false);
+    const assignment = await db.task.create({
+      data: { title: 'Event only', eventId, assignedTo: employeeId },
+    });
+    assert.equal((await card(hidden.id)).projectAssigned, true);
+    await db.task.delete({ where: { id: assignment.id } });
+    const asset = await db.deliverable.findFirstOrThrow({ where: { projectId: hidden.id } });
+    for (const remove of [false, true]) {
+      await call(
+        boss,
+        'access/links',
+        { domain: d, section: 'delivery', employeeId, recordId: asset.id, remove },
+        200,
+        'PUT'
+      );
+      assert.equal((await card(hidden.id)).projectAssigned, !remove);
+    }
   });
   await t.test('manager preset can book crew without financial or owner controls', async () => {
     await save(data.preset.MANAGER);
@@ -324,6 +541,29 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
     };
     const fashion = { WEDDING: {}, FASHION: { project: 'v', events: 'v', models: 'vax*' } };
     await change(fashion);
+    const unassigned = await db.project.create({
+      data: {
+        customerId,
+        projectType: 'FASHION',
+        projectNumber: 'D',
+        name: 'Fashion D',
+        shootType: 'Private',
+      },
+    });
+    const fashionProjects = await call(worker, 'access/records?domain=FASHION&section=project');
+    assert.equal(fashionProjects.length, 2);
+    assert.equal(fashionProjects.find((r: any) => r.id === f.id).projectAssigned, true);
+    assert.deepEqual(
+      fashionProjects.find((r: any) => r.id === unassigned.id),
+      {
+        id: unassigned.id,
+        projectNumber: 'D',
+        name: 'Fashion D',
+        projectAssigned: false,
+        status: 'PLANNING',
+      }
+    );
+    await call(worker, records('project'), undefined, 403);
     const preview = await call(boss, 'access/preview', {
       employeeId,
       userId: staff.id,

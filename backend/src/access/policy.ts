@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { ApiError } from '../utils/ApiError';
 import { DB, Identity } from './security';
@@ -9,7 +10,7 @@ export const sections = {
   project: [
     'Project details',
     'vaex',
-    'Project name and brief. Rates, contacts and schedules stay separate.',
+    'View lists every project in this department. Changes and exports are limited to assigned projects. Add creates a new project assigned to its creator.',
   ],
   events: ['Calendar & shoots', 'vaex', 'Dates, times, event brief and venue.'],
   crew: ['Team Booking', 'vsx', 'View bookings. Assign allows booking or removing crew.'],
@@ -180,24 +181,99 @@ export async function links(tx: DB, who: Access, d: Domain, k: Section) {
   });
   return rows.map((row) => row.recordId);
 }
-// Apply assignment filters in the query itself, including for edits, previews and exports.
-export async function scope(tx: DB, who: Access, d: Domain, k: Section, wide = all(who, d, k)): Promise<any> {
+// A project listing is never evidence of an assignment. Rebuild the assignment
+// filter from IDs on each request so removing the last link takes effect immediately.
+export async function assignedProjects(
+  tx: DB,
+  who: Access,
+  d: Domain,
+  includeDirect = true
+): Promise<Prisma.ProjectWhereInput> {
+  const employeeId = who.employeeId;
+  const work = await tx.workLink.findMany({
+    where: { employeeId, domain: d, section: { in: ['project', 'delivery'] } },
+    select: { section: true, recordId: true },
+  });
+  const ids = (section: string) => work.filter((r) => r.section === section).map((r) => r.recordId);
+  const delivery = { id: { in: ids('delivery') }, domain: d };
+  const task = { assignedTo: employeeId };
+  return {
+    projectType: d,
+    status: { not: 'CANCELLED' },
+    OR: [
+      { id: { in: includeDirect ? ids('project') : [] } },
+      { tasks: { some: task } },
+      { deliverables: { some: delivery } },
+      {
+        events: {
+          some: {
+            status: { not: 'CANCELLED' },
+            OR: [
+              { assignments: { some: activeAssignment(employeeId) } },
+              { tasks: { some: { ...task, projectId: null } } },
+              { deliverables: { some: { ...delivery, projectId: null } } },
+            ],
+          },
+        },
+      },
+      { contracts: { some: { deliverables: { some: { ...delivery, projectId: null, eventId: null } } } } },
+    ],
+  };
+}
+
+export const models: Partial<Record<Section, string>> = {
+  project: 'project',
+  events: 'event',
+  crew: 'event',
+  manage: 'task',
+  tasks: 'task',
+  delivery: 'deliverable',
+  leads: 'lead',
+  clients: 'customer',
+  staff: 'employee',
+  attendance: 'attendance',
+  models: 'model',
+  packages: 'package',
+  pay: 'payment',
+  invoices: 'invoice',
+  expenses: 'expense',
+};
+
+// Check every parent, including older records linked only through a contract
+// or event. Standalone records continue to use their section's permissions.
+export async function assignedParents(tx: DB, who: Access, d: Domain) {
+  const projects = await tx.project.findMany({
+    where: await assignedProjects(tx, who, d),
+    select: { id: true },
+  });
+  const direct = { OR: [{ projectId: null }, { projectId: { in: projects.map((p) => p.id) } }] };
+  const event = { OR: [{ eventId: null }, { event: direct }] };
+  const contract = { AND: [direct, event] };
+  const agreement = { OR: [{ contractId: null }, { contract }] };
+  return { direct, event, contract, agreement };
+}
+
+// Even All records cannot grant changes on someone else's project.
+export async function projectWorkFilter(tx: DB, who: Access, d: Domain, k: Section) {
+  if (k === 'project') return assignedProjects(tx, who, d);
+  if (!['events', 'crew', 'tasks', 'manage', 'delivery', 'pay', 'invoices'].includes(k)) return null;
+  const { direct, event, contract, agreement } = await assignedParents(tx, who, d);
+  if (k === 'events' || k === 'crew') return direct;
+  if (k === 'tasks' || k === 'manage') return { AND: [direct, event] };
+  if (k === 'delivery') return { AND: [direct, event, agreement] };
+  if (k === 'pay') return { AND: [direct, agreement] };
+  return { contract };
+}
+
+// These are visibility filters. Mutations and exports also require projectWorkFilter.
+export async function scope(tx: DB, who: Access, d: Domain, k: Section): Promise<any> {
+  const wide = all(who, d, k);
   const employeeId = who.employeeId;
   const booked = { assignments: { some: activeAssignment(employeeId) }, status: { not: 'CANCELLED' } };
   const link = (s: Section) => links(tx, who, d, s);
   switch (k) {
     case 'project':
-      return {
-        projectType: d,
-        ...(!wide && {
-          OR: [
-            { events: { some: booked } },
-            { tasks: { some: { assignedTo: employeeId } } },
-            { id: { in: await link('project') } },
-            { deliverables: { some: { id: { in: await link('delivery') }, domain: d } } },
-          ],
-        }),
-      };
+      return { projectType: d };
     case 'events':
     case 'crew':
       return { ...eventDomain(d), ...(!wide && booked) };

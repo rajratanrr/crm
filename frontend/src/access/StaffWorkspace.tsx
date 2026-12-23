@@ -1,6 +1,15 @@
 import { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronRight, Download, LockKeyhole, LogOut, Plus, RefreshCw, Search } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronRight,
+  Download,
+  LockKeyhole,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
 import toast from 'react-hot-toast';
 import Modal from '../components/ui/Modal';
 import { useAuth } from '../lib/auth';
@@ -16,15 +25,20 @@ export const pretty = (s: string) =>
     .toLowerCase()
     .replace(/(^| )\w/g, (c) => c.toUpperCase());
 export const actions: Record<string, string> = { v: 'View', a: 'Add', e: 'Edit', s: 'Assign', x: 'Export' };
-export const permissionText = (s?: string) =>
-  s
-    ? Object.keys(actions)
-        .filter((k) => s.includes(k))
-        .map((k) => actions[k])
-        .join(', ') +
-      ' · ' +
-      (s.includes('*') ? 'All records' : 'Assigned')
-    : 'Locked';
+export function permissionText(s?: string, section?: string) {
+  if (!s) return 'Locked';
+  const labels = Object.keys(actions).filter((k) => s.includes(k));
+  if (section === 'project') {
+    const work = labels.filter((k) => k === 'e' || k === 'x').map((k) => actions[k]);
+    return [
+      'View all projects',
+      s.includes('*') ? 'All briefs' : 'Assigned briefs',
+      ...(s.includes('a') ? ['Add new'] : []),
+      ...(work.length ? [work.join(', ') + ' on assigned only'] : []),
+    ].join(' · ');
+  }
+  return labels.map((k) => actions[k]).join(', ') + ' · ' + (s.includes('*') ? 'All records' : 'Assigned');
+}
 export const selectedTab = (on: boolean) =>
   on
     ? 'rounded-lg py-2 px-3 font-semibold bg-pink-50 text-pink-700'
@@ -48,7 +62,9 @@ export function Brand({ sub }: { sub: string }) {
 
 type Row = Record<string, any>;
 type Edit = { action: string; row?: Row };
-const omitted = ['id', 'bookings', 'expiresAt', 'requestStatus'];
+const omitted = ['id', 'bookings', 'expiresAt', 'requestStatus', 'projectAssigned', 'readOnly'];
+const readOnly = (section: string, row: Row) =>
+  !!row.readOnly || (section === 'project' && row.projectAssigned !== true);
 const label = (s: string) => s.replace(/([A-Z])/g, ' $1').replace(/^./, (l) => l.toUpperCase());
 function display(k: string, value: any) {
   const s = String(value);
@@ -122,6 +138,7 @@ export function RecordGrid({
   return (
     <div className="grid lg:grid-cols-2 gap-4">
       {rows.map((row) => {
+        const locked = readOnly(section, row);
         const editable =
           rule.includes('e') &&
           row.status !== 'DELIVERED' &&
@@ -130,9 +147,18 @@ export function RecordGrid({
         return (
           <article key={row.id} className={card + ' p-5 flex flex-col justify-between'}>
             <div>
+              {locked ? (
+                <span className="inline-flex items-center gap-1 mb-2 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+                  <LockKeyhole size={13} /> Read only
+                </span>
+              ) : section === 'project' ? (
+                <span className="inline-flex items-center gap-1 mb-2 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">
+                  <CheckCircle2 size={13} /> Assigned
+                </span>
+              ) : null}
               <RecordDetails row={row} />
             </div>
-            {edit && (
+            {edit && !locked && (
               <div className="mt-4 flex flex-wrap gap-2 text-xs text-pink-800 items-center">
                 {editable && (
                   <button className="btn-outline" onClick={() => edit({ row, action: 'e' })}>
@@ -204,6 +230,7 @@ function EditDialog({
     : remove
       ? []
       : data;
+  const noProjects = fields?.some((f: any) => f.key === 'projectId' && f.options?.length === 0);
   const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (busy) return;
@@ -254,6 +281,10 @@ function EditDialog({
           <p className="text-red-700">{message(error)}</p>
         ) : !fields ? (
           <p>Loading…</p>
+        ) : noProjects ? (
+          <p className="text-sm text-slate-600">
+            You need an assigned project first. Ask your owner to use Assign projects in Employee access.
+          </p>
         ) : (
           fields.map((f: any) => {
             const value = action === 'e' ? String(row?.[f.key] ?? '') : '';
@@ -291,7 +322,7 @@ function EditDialog({
           <button type="button" className="btn-outline" onClick={close}>
             Cancel
           </button>
-          <button disabled={busy || !fields || !!error} className={button}>
+          <button disabled={busy || !fields || !!error || noProjects} className={button}>
             {request ? 'Send request' : remove ? 'Unassign' : 'Save'}
           </button>
         </div>
@@ -305,6 +336,7 @@ export default function StaffWorkspace() {
   const [area, setArea] = useState(''),
     [tab, setTab] = useState(''),
     [query, setQuery] = useState(''),
+    [mine, setMine] = useState(false),
     [edit, setEdit] = useState<Edit | null>(null);
   const me = useQuery({
     queryKey: ['myAccess', user!.id],
@@ -327,17 +359,21 @@ export default function StaffWorkspace() {
     refetchOnWindowFocus: true,
     queryFn: async () => (await api.get('/access/records', { params: { domain, section } })).data.data,
   });
-  useEffect(() => {
-    setQuery('');
-    setEdit(null);
-  }, [domain, section, rule]);
   const rows: Row[] = list.error ? [] : list.data || [];
-  const visible = rows.filter((r) =>
+  const isProject = section === 'project';
+  const assigned = isProject ? rows.filter((r) => r.projectAssigned === true) : [];
+  const visible = (isProject && mine ? assigned : rows).filter((r) =>
     Object.entries(r).some(
       ([k, v]) =>
         !omitted.includes(k) && v != null && display(k, v).toLowerCase().includes(query.trim().toLowerCase())
     )
   );
+  const editAvailable = !edit?.row || rows.some((r) => r.id === edit.row?.id && !readOnly(section, r));
+  useEffect(() => {
+    setQuery('');
+    setMine(false);
+    setEdit(null);
+  }, [domain, section, rule, editAvailable]);
   const refresh = () => {
     me.refetch();
     if (section) list.refetch();
@@ -436,29 +472,43 @@ export default function StaffWorkspace() {
                 <div className="mr-auto">
                   <h2 className="text-xl font-bold">{me.data.sections[section][0]}</h2>
                   <div className="text-xs text-slate-500">
-                    {rule.includes('*') ? 'Department records' : 'Assigned work'} · {rows.length}{' '}
-                    {rows.length === 1 ? 'record' : 'records'}
+                    {isProject
+                      ? 'You can work only on projects assigned to you.'
+                      : (rule.includes('*') ? 'Department records' : 'Assigned work') +
+                        ' · ' +
+                        rows.length +
+                        (rows.length === 1 ? ' record' : ' records')}
                   </div>
                 </div>
                 {rule.includes('x') && (
                   <button className="btn-outline" onClick={download}>
                     <Download size={16} />
-                    Export CSV
+                    {isProject ? 'Export assigned' : 'Export CSV'}
                   </button>
                 )}
                 {rule.includes('a') && (
                   <button className={button} onClick={() => setEdit({ action: 'a' })}>
                     <Plus size={16} />
-                    Add
+                    {isProject ? 'Add project' : 'Add'}
                   </button>
                 )}
               </div>
+              {isProject && !list.error && !list.isPending && (
+                <div className="flex flex-wrap gap-1 mb-3 text-sm" role="group" aria-label="Show projects">
+                  <button className={selectedTab(!mine)} aria-pressed={!mine} onClick={() => setMine(false)}>
+                    All projects ({rows.length})
+                  </button>
+                  <button className={selectedTab(mine)} aria-pressed={mine} onClick={() => setMine(true)}>
+                    Assigned to me ({assigned.length})
+                  </button>
+                </div>
+              )}
               <label className="relative block mb-4">
                 <Search className="absolute left-3 top-3 text-gray-400" size={17} />
                 <input
                   className="input pl-10!"
                   type="search"
-                  placeholder="Search this section"
+                  placeholder={isProject ? 'Search by project name, number or status' : 'Search this section'}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
@@ -467,13 +517,17 @@ export default function StaffWorkspace() {
                 <p>Loading…</p>
               ) : list.error ? (
                 <p>{message(list.error)}</p>
+              ) : isProject && mine && !assigned.length ? (
+                <p className={card + ' p-5 text-slate-600'}>
+                  No projects are assigned to you yet. Ask your owner to assign you a project.
+                </p>
               ) : (
                 <RecordGrid rows={visible} section={section} rule={rule} edit={setEdit} />
               )}
             </section>
           </div>
         )}
-        {edit && section && !list.error && (
+        {edit && editAvailable && section && !list.error && (
           <EditDialog
             {...{ domain, section, edit }}
             close={() => setEdit(null)}

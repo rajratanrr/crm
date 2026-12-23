@@ -1,5 +1,17 @@
 import { DB } from './security';
-import { Access, Domain, Section, scope, all, check, activeAssignment, denied } from './policy';
+import {
+  Access,
+  Domain,
+  Section,
+  scope,
+  all,
+  check,
+  activeAssignment,
+  denied,
+  models,
+  assignedProjects,
+  projectWorkFilter,
+} from './policy';
 import { businessDate, receivedPaise, rupees } from '../lib/finance';
 
 const day = (value: Date) => value.toISOString().slice(0, 10);
@@ -15,19 +27,56 @@ export function currentRequest(item: any, event: any, domain: Domain, now = new 
   );
 }
 
+async function projectList(tx: DB, who: Access, d: Domain, exporting: boolean) {
+  const summary = { id: true, name: true, projectNumber: true, status: true } as const;
+  const brief = { functions: true, shootType: true } as const;
+  const assigned = await tx.project.findMany({
+    where: await assignedProjects(tx, who, d),
+    select: { ...summary, ...brief },
+    orderBy: { name: 'asc' },
+  });
+  if (exporting) return assigned;
+
+  // The directory only adds basic information. Briefs for unassigned projects
+  // still require the owner's explicit department-wide permission.
+  const byId = new Map(assigned.map((p) => [p.id, p]));
+  const projects = await tx.project.findMany({
+    where: { projectType: d },
+    select: { ...summary, ...(all(who, d, 'project') && brief) },
+    orderBy: [{ name: 'asc' }, { projectNumber: 'asc' }],
+  });
+  return projects.map((p) => ({ ...(byId.get(p.id) ?? p), projectAssigned: byId.has(p.id) }));
+}
+
 export async function records(tx: DB, who: Access, d: Domain, k: Section, exporting = false) {
   check(who, d, k, exporting ? 'x' : 'v');
+  if (k === 'project') return projectList(tx, who, d, exporting);
   const where = await scope(tx, who, d, k);
+  const needsAssignment = exporting || k === 'delivery' || /[es]/.test(who.rules[d][k]);
+  const work = needsAssignment ? await projectWorkFilter(tx, who, d, k) : null;
+  if (!work) return sectionRecords(tx, who, d, k, where, exporting);
+
+  const allowed = { AND: [where, work] };
+  if (exporting) return sectionRecords(tx, who, d, k, allowed, true);
+  const rows = await sectionRecords(tx, who, d, k, where, false);
+  if (!rows.length) return rows;
+  const editable: { id: string }[] = await tx[models[k]].findMany({
+    where: allowed,
+    select: { id: true },
+  });
+  const ids = new Set(editable.map((r) => r.id));
+  // File links may open an editor outside the CRM. Keep them and all booking
+  // controls off unassigned projects even when the whole section is visible.
+  return rows.map((row) =>
+    ids.has(row.id) ? row : { ...row, readOnly: true, bookings: undefined, deliveryLink: undefined }
+  );
+}
+
+async function sectionRecords(tx: DB, who: Access, d: Domain, k: Section, where: any, exporting: boolean) {
   const name = { select: { name: true } } as const;
   const client = { select: { fullName: true } } as const;
   const assigned = activeAssignment(who.employeeId);
   switch (k) {
-    case 'project':
-      return tx.project.findMany({
-        where,
-        select: { id: true, name: true, status: true, functions: true, shootType: true },
-        orderBy: { name: 'asc' },
-      });
     case 'events': {
       const events = await tx.event.findMany({
         where,

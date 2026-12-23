@@ -91,12 +91,13 @@ function changeList(admin: Admin, from: Draft, to: Draft) {
       if (a !== b)
         rows.push({
           title: pretty(d) + ' · ' + title,
-          before: permissionText(a),
-          after: permissionText(b),
+          before: permissionText(a, k),
+          after: permissionText(b, k),
           risk: [...b].some(
             (x) =>
               !a.includes(x) &&
-              ('xs*'.includes(x) || ['contact', 'pay', 'invoices', 'expenses', 'reports'].includes(k))
+              ('xs*'.includes(x) ||
+                ['project', 'contact', 'pay', 'invoices', 'expenses', 'reports'].includes(k))
           ),
         });
     }
@@ -117,7 +118,7 @@ function Preview({
   area: string;
   close: () => void;
 }) {
-  const keys = Object.keys(draft.rules[area]);
+  const keys = Object.keys(admin.sections).filter((k) => draft.rules[area][k]);
   const [section, setSection] = useState(keys[0]);
   const { data, error } = useQuery({
     queryKey: ['preview', user.id, area, section, draft],
@@ -147,7 +148,7 @@ function Preview({
           </button>
         ))}
       </div>
-      {section && <p className="mb-4 text-sm">{permissionText(draft.rules[area][section])}</p>}
+      {section && <p className="mb-4 text-sm">{permissionText(draft.rules[area][section], section)}</p>}
       {!section ? (
         'No permitted sections.'
       ) : error ? (
@@ -165,31 +166,43 @@ function Links({
   admin,
   area,
   employee,
+  initialSection,
   close,
   updated,
 }: {
   admin: Admin;
   area: string;
   employee: Person;
+  initialSection: string;
   close: () => void;
   updated: () => void;
 }) {
-  const [section, setSection] = useState('delivery'),
+  const [section, setSection] = useState(initialSection),
     [q, setQ] = useState(''),
     [busy, setBusy] = useState(false);
+  const projects = section === 'project';
   const params = { domain: area, section, employeeId: employee.id };
   const { data, error, refetch } = useQuery({
     queryKey: ['links', params],
     gcTime: 0,
     queryFn: async () => (await api.get('/access/links', { params })).data.data,
   });
+  const matches = data?.filter((r: any) => r.label.toLowerCase().includes(q.trim().toLowerCase()));
   async function toggle(item: any) {
     setBusy(true);
     try {
       await api.put('/access/links', { ...params, recordId: item.id, remove: item.assigned });
       await refetch();
       updated();
-      toast.success('Work links updated');
+      toast.success(
+        !projects
+          ? 'Work links updated'
+          : !item.assigned
+            ? 'Project assigned'
+            : item.viaWork
+              ? 'Direct link removed. Still assigned through other work.'
+              : 'Project is now read only'
+      );
     } catch (e) {
       toast.error(message(e));
     } finally {
@@ -197,15 +210,26 @@ function Links({
     }
   }
   return (
-    <Modal isOpen onClose={close} title={'Assigned work · ' + employee.name} size="lg">
+    <Modal
+      isOpen
+      onClose={close}
+      title={(projects ? 'Assign projects · ' : 'Assigned work · ') + employee.name}
+      size="lg"
+    >
       <p className={text}>
-        Link {pretty(area)} records to this crew profile. Changes apply immediately. Team Booking, Tasks and
-        Leads use existing assignments. For older delivery notes, confirm the correct person here.
+        {projects
+          ? 'Changes apply immediately in ' +
+            pretty(area) +
+            '. A shoot booking, task or deliverable can also assign a project. Removing a direct link leaves those assignments in place.'
+          : 'Link ' +
+            pretty(area) +
+            ' records to this crew profile. Changes apply immediately. Team Booking, Tasks and Leads use existing assignments.'}
       </p>
       <div className="flex gap-3 my-4">
         <select
           className="input"
           aria-label="Section to link"
+          disabled={busy}
           value={section}
           onChange={(e) => {
             setSection(e.target.value);
@@ -222,8 +246,8 @@ function Links({
         </select>
         <input
           type="search"
-          placeholder="Find a record"
-          className="input"
+          placeholder={projects ? 'Find a project' : 'Find a record'}
+          className="input min-w-0"
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
@@ -232,25 +256,50 @@ function Links({
         ? message(error)
         : !data
           ? 'Loading…'
-          : !data.length
-            ? 'No records available.'
-            : data
-                .filter((r: any) => r.label.toLowerCase().includes(q.toLowerCase()))
-                .map((r: any) => (
-                  <div
-                    key={r.id}
-                    className="flex gap-4 justify-between items-center border-t border-slate-100 py-3 text-sm"
-                  >
-                    <span>{r.label}</span>
-                    <button
-                      className={r.assigned ? 'btn-outline' : button}
-                      disabled={busy}
-                      onClick={() => toggle(r)}
-                    >
-                      {r.assigned ? 'Unlink' : 'Link'}
-                    </button>
+          : !matches.length
+            ? 'No matching records.'
+            : matches.map((r: any) => (
+                <div
+                  key={r.id}
+                  className="flex gap-4 justify-between items-center border-t border-slate-100 py-3 text-sm"
+                >
+                  <div className="min-w-0 wrap-anywhere">
+                    <span className="font-medium">{r.label}</span>
+                    {projects && (
+                      <p
+                        className={
+                          'mt-1 text-xs ' + (r.viaWork || r.assigned ? 'text-emerald-800' : 'text-slate-500')
+                        }
+                      >
+                        {r.cancelled
+                          ? 'Cancelled · Read only'
+                          : r.viaWork && r.assigned
+                            ? 'Assigned directly and through other work'
+                            : r.viaWork
+                              ? 'Assigned through other work'
+                              : r.assigned
+                                ? 'Assigned directly'
+                                : 'Read only'}
+                      </p>
+                    )}
                   </div>
-                ))}
+                  <button
+                    className={(r.assigned ? 'btn-outline' : button) + ' shrink-0'}
+                    disabled={busy || (r.cancelled && !r.assigned)}
+                    onClick={() => toggle(r)}
+                  >
+                    {projects
+                      ? r.assigned
+                        ? 'Remove link'
+                        : r.viaWork
+                          ? 'Assign directly'
+                          : 'Assign'
+                      : r.assigned
+                        ? 'Unlink'
+                        : 'Link'}
+                  </button>
+                </div>
+              ))}
     </Modal>
   );
 }
@@ -470,6 +519,27 @@ function Editor({
             </button>
           ))}
         </div>
+        {group === 0 && employee && policy.project && (
+          <div className="flex flex-wrap items-center gap-3 border-b border-pink-100 bg-pink-50/50 px-4 py-3">
+            <div className="flex-1 min-w-[190px]">
+              <p className="text-sm font-semibold">All {pretty(area)} projects are visible</p>
+              <p className="text-xs leading-relaxed text-slate-600 mt-1">
+                Only assigned projects can be changed or exported. Choose which briefs to show under Records.
+                {policy.project.includes('a') && ' New projects are assigned to their creator.'}
+              </p>
+            </div>
+            <button
+              className="btn-outline bg-white shrink-0"
+              disabled={dirty || !user.isActive}
+              onClick={() => setModal('projects')}
+            >
+              Assign projects
+            </button>
+            {dirty && (
+              <p className="text-xs w-full text-pink-800">Save permissions before assigning projects.</p>
+            )}
+          </div>
+        )}
         <div className="overflow-x-auto">
           <table className="text-center text-sm w-full sm:min-w-[545px] max-sm:block">
             <thead className="bg-gray-50 text-xs text-gray-500 max-sm:sr-only">
@@ -527,15 +597,17 @@ function Editor({
                         value={rule.includes('*') ? 'all' : 'assigned'}
                         disabled={!rule || !employee}
                         className={
-                          'text-xs p-1.5 border rounded-md disabled:text-slate-400 ' +
+                          'text-xs p-1.5 border rounded-md max-w-full disabled:text-slate-400 ' +
                           (rule.includes('*')
                             ? 'text-amber-800 border-amber-300 bg-amber-50'
                             : 'border-slate-200')
                         }
                         onChange={() => tick(k, '*')}
                       >
-                        <option value="assigned">{rule ? 'Assigned' : 'Off'}</option>
-                        <option value="all">All records</option>
+                        <option value="assigned">
+                          {!rule ? 'Off' : k === 'project' ? 'Assigned briefs' : 'Assigned'}
+                        </option>
+                        <option value="all">{k === 'project' ? 'All briefs' : 'All records'}</option>
                       </select>
                     </td>
                   </tr>
@@ -560,7 +632,9 @@ function Editor({
                   className={pink}
                   onClick={() => update({ ...draft.rules[department], [parent]: 'v' }, department)}
                 >
-                  Allow assigned {admin.sections[parent][0].toLowerCase()}
+                  {parent === 'project'
+                    ? 'Show all ' + pretty(department) + ' projects'
+                    : 'Allow assigned ' + admin.sections[parent][0].toLowerCase()}
                 </button>
                 <button
                   className={pink}
@@ -581,8 +655,9 @@ function Editor({
           ))}
           {hint && <p className="bg-slate-50 rounded-lg p-3 text-xs">{hint}</p>}
           <p className="text-xs leading-relaxed text-slate-500">
-            Assigned limits this row to linked work. All records covers this section in {pretty(area)}.
-            Removing View clears the row. Select a section name for details.
+            Assigned limits this row to linked work. All records shows this section in {pretty(area)}.
+            Unassigned projects stay read only. Removing View clears the row. Select a section name for
+            details.
           </p>
           <div className="flex gap-3 items-center flex-wrap justify-between">
             <button className={pink} disabled={!employee} onClick={() => update({})}>
@@ -621,12 +696,14 @@ function Editor({
           </div>
         ) : (
           <div className="my-3 divide-y divide-slate-100">
-            {Object.entries(policy).map(([k, r]) => (
-              <div className="text-sm py-2" key={k}>
-                <b>{admin.sections[k][0]}</b>
-                <p className="text-xs text-gray-500 mt-0.5">{permissionText(r)}</p>
-              </div>
-            ))}
+            {list
+              .filter((k) => policy[k])
+              .map((k) => (
+                <div className="text-sm py-2" key={k}>
+                  <b>{admin.sections[k][0]}</b>
+                  <p className="text-xs text-gray-500 mt-0.5">{permissionText(policy[k], k)}</p>
+                </div>
+              ))}
           </div>
         )}
         <button
@@ -656,7 +733,12 @@ function Editor({
         </div>
       </aside>
       {modal === 'preview' && <Preview {...{ admin, user, draft, area, close }} />}
-      {modal === 'links' && employee && <Links {...{ admin, area, employee, close, updated }} />}
+      {(modal === 'links' || modal === 'projects') && employee && (
+        <Links
+          {...{ admin, area, employee, close, updated }}
+          initialSection={modal === 'projects' ? 'project' : 'delivery'}
+        />
+      )}
       {modal === 'password' && (
         <Modal isOpen onClose={close} title={'Reset password for ' + user.name}>
           <form onSubmit={resetPassword} className="space-y-4 text-sm">

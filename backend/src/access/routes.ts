@@ -25,6 +25,7 @@ import {
   Policy,
   keys,
   eventDomain,
+  assignedProjects,
 } from './policy';
 import { records, currentRequest, cutoff } from './records';
 import { fieldsFor, modify, link } from './actions';
@@ -375,9 +376,30 @@ async function linkOptions(tx: DB, employeeId: string, d: 'WEDDING' | 'FASHION',
     throw denied();
   const who = { employeeId, userId: '', rules: empty() };
   who.rules[d][k] = 'v*';
-  const rows = await records(tx, who, d, k);
   const assigned = await tx.workLink.findMany({ where: { employeeId, domain: d, section: k } });
   const marked = new Set(assigned.map((r) => r.recordId));
+  if (k === 'project') {
+    // Direct links and assignments through work are independent. Removing a
+    // direct link must not promise revocation if the employee is still booked.
+    const throughWork = await tx.project.findMany({
+      where: await assignedProjects(tx, who, d, false),
+      select: { id: true },
+    });
+    const indirect = new Set(throughWork.map((r) => r.id));
+    const projects = await tx.project.findMany({
+      where: { projectType: d },
+      select: { id: true, name: true, projectNumber: true, status: true },
+      orderBy: [{ name: 'asc' }, { projectNumber: 'asc' }],
+    });
+    return projects.map((p) => ({
+      id: p.id,
+      label: p.name + ' · ' + p.projectNumber,
+      assigned: marked.has(p.id),
+      viaWork: indirect.has(p.id),
+      cancelled: p.status === 'CANCELLED',
+    }));
+  }
+  const rows = await records(tx, who, d, k);
   return rows.map((r: any) => ({
     id: r.id,
     label: [
@@ -406,7 +428,8 @@ router.put(
     const input = parse(linkInput.extend({ recordId: id, remove: z.boolean() }).strict(), req.body);
     const { employeeId, domain: d, section: k, recordId, remove } = input;
     await atomic(async (tx) => {
-      if (!(await linkOptions(tx, employeeId, d, k)).some((r) => r.id === recordId)) throw denied();
+      const target = (await linkOptions(tx, employeeId, d, k)).find((r) => r.id === recordId);
+      if (!target || (!remove && 'cancelled' in target && target.cancelled)) throw denied();
       await link(tx, d, k, recordId, employeeId, remove);
       await log(tx, req.user, k, remove ? 'Removed work link' : 'Linked work', input);
     });

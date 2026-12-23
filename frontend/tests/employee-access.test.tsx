@@ -112,6 +112,93 @@ it('previews a saved profile with only the permitted request fields', async () =
   });
 });
 
+it('lets owners assign a project directly without changing the linked employee or permissions', async () => {
+  const u = userEvent.setup();
+  const rules = { WEDDING: { project: 've' }, FASHION: {} };
+  const accessProfile = { employeeId: 'crew', rules, revision: 4 };
+  let assigned = false;
+  vi.mocked(api.get).mockImplementation(async (path) =>
+    path === '/access/admin'
+      ? response({ ...admin, active: true, linkable: ['project'], users: [{ ...staff, accessProfile }] })
+      : response([
+          { id: 'w1', label: 'Wedding A · A', assigned },
+          { id: 'w2', label: 'Wedding B · B', assigned: true, viaWork: true },
+        ])
+  );
+  vi.mocked(api.put).mockImplementation(async () => {
+    assigned = true;
+    return response(true);
+  });
+  show(<EmployeeAccess />);
+  expect(await screen.findByText(/All Wedding projects are visible/)).toBeTruthy();
+  await u.click(screen.getByRole('button', { name: 'Assign projects' }));
+  const dialog = within(screen.getByRole('dialog'));
+  expect((dialog.getByLabelText('Section to link') as HTMLSelectElement).value).toBe('project');
+  expect(await dialog.findByText(/Assigned directly and through other work/)).toBeTruthy();
+  await u.type(dialog.getByPlaceholderText('Find a project'), 'wedding a');
+  expect(dialog.queryByText(/Wedding B/)).toBeNull();
+  await u.click(dialog.getByRole('button', { name: 'Assign' }));
+  expect(await dialog.findByText('Assigned directly')).toBeTruthy();
+  expect(api.put).toHaveBeenCalledExactlyOnceWith('/access/links', {
+    employeeId: 'crew',
+    domain: 'WEDDING',
+    section: 'project',
+    recordId: 'w1',
+    remove: false,
+  });
+});
+
+it('shows all projects, searches them and only offers edits on assigned cards', async () => {
+  const u = userEvent.setup();
+  let assigned = true;
+  vi.mocked(api.get).mockImplementation(async (path) => {
+    if (path === '/access/me') return response({ sections, rules: { WEDDING: { project: 'vex*' } } });
+    if (path === '/access/fields') return response([{ key: 'name', label: 'Name', type: 'text' }]);
+    return response([
+      { id: 'w1', name: 'Assigned wedding', projectNumber: 'W-101', projectAssigned: assigned },
+      { id: 'w2', name: 'Other wedding', projectNumber: 'W-102', projectAssigned: false },
+    ]);
+  });
+  show(<StaffWorkspace />);
+  const mine = (await screen.findByText('Assigned wedding')).closest('article')!;
+  const other = screen.getByText('Other wedding').closest('article')!;
+  expect(within(mine).getByText('Assigned')).toBeTruthy();
+  expect(within(other).getByText('Read only')).toBeTruthy();
+  expect(within(other).queryByRole('button')).toBeNull();
+  expect(screen.queryByText('Project Assigned')).toBeNull();
+  expect(screen.getByRole('button', { name: 'Export assigned' })).toBeTruthy();
+  await u.click(screen.getByRole('button', { name: 'Assigned to me (1)' }));
+  expect(screen.queryByText('Other wedding')).toBeNull();
+  await u.click(screen.getByRole('button', { name: 'All projects (2)' }));
+  await u.type(screen.getByRole('searchbox'), 'w-102');
+  expect(screen.getByText('Other wedding')).toBeTruthy();
+  expect(screen.queryByText('Assigned wedding')).toBeNull();
+  await u.clear(screen.getByRole('searchbox'));
+  await u.click(screen.getByRole('button', { name: 'Edit' }));
+  expect(await screen.findByRole('dialog')).toBeTruthy();
+  assigned = false;
+  await u.click(screen.getByRole('button', { name: 'Refresh access' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull();
+  await u.click(screen.getByRole('button', { name: 'Assigned to me (0)' }));
+  expect(screen.getByText(/No projects are assigned/)).toBeTruthy();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+it('hides actions on work belonging to a read-only project even with All records', async () => {
+  vi.mocked(api.get).mockImplementation(async (path) =>
+    path === '/access/me'
+      ? response({ sections: { crew: ['Team Booking'] }, rules: { WEDDING: { crew: 'vs*' } } })
+      : response([
+          { id: 'event', eventName: 'Other shoot', readOnly: true, bookings: [{ id: 'b', name: 'Crew' }] },
+        ])
+  );
+  show(<StaffWorkspace />);
+  const other = (await screen.findByText('Other shoot')).closest('article')!;
+  expect(within(other).getByText('Read only')).toBeTruthy();
+  expect(within(other).queryByRole('button')).toBeNull();
+});
+
 it('limits staff navigation, hides exports and clears work after access is revoked', async () => {
   const u = userEvent.setup();
   let granted = true;
