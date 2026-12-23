@@ -77,7 +77,8 @@ export const getProject = asyncHandler(async (req: Request, res: Response) => {
 
   if (!project) throw new ApiError(404, 'Project not found');
 
-  res.json({ success: true, data: withTotals(project) });
+  const studioBookings = project.studioBookings.filter(b => !b.customerId || b.customerId === project.customerId);
+  res.json({ success: true, data: withTotals({ ...project, studioBookings }) });
 });
 
 export const getProjectFinancialSummary = asyncHandler(async (req: Request, res: Response) => {
@@ -145,7 +146,10 @@ export const deleteProject = asyncHandler(async (req: Request, res: Response) =>
     // 5. Delete tasks linked to this project
     await tx.task.deleteMany({ where: { projectId: id } });
 
-    // 6. Delete studio bookings linked to this project
+    // Older rental forms attached the first project even for another client.
+    await tx.studioBooking.updateMany({
+      where: { projectId: id, customerId: { not: existing.customerId } }, data: { projectId: null },
+    });
     await tx.studioBooking.deleteMany({ where: { projectId: id } });
 
     // 7. Delete fashion-specific sub-records

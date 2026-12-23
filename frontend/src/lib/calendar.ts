@@ -16,6 +16,12 @@ export type CalendarItem = {
 
 const dayKey = (value: unknown) => value ? String(value).slice(0, 10) : '';
 
+export function rentalClientName(customer?: { fullName?: string; companyName?: string } | null) {
+  const name = customer?.fullName?.trim();
+  const brand = customer?.companyName?.trim();
+  return name && brand && name !== brand ? `${name} (${brand})` : name || brand || '';
+}
+
 export function buildCalendarItems(events: any[], bookings: any[], projects: any[]): CalendarItem[] {
   const projectMap = new Map(projects.map(project => [project.id, project]));
   const items: CalendarItem[] = [];
@@ -45,11 +51,14 @@ export function buildCalendarItems(events: any[], bookings: any[], projects: any
   for (const booking of bookings) {
     if (!booking.date) continue;
     const project = projectMap.get(booking.projectId) || booking.project;
+    // Older rentals can carry an unrelated project ID. The renter takes precedence.
+    const client = rentalClientName(booking.customer);
+    const projectName = !booking.customerId || project?.customerId === booking.customerId ? project?.name : undefined;
     items.push({
-      id: `rental-${booking.id}`, title: project?.name || booking.purpose || booking.customer?.fullName || 'Studio rental',
+      id: `rental-${booking.id}`, title: client || booking.purpose || projectName || booking.bookedBy || 'Studio rental',
       dateKey: dayKey(booking.date), type: 'FASHION', kind: 'RENTAL',
       subType: [booking.startTime, booking.endTime].filter(Boolean).join(' – ') || 'Studio rental',
-      location: booking.studioBay || 'Studio', client: booking.customer?.fullName,
+      location: booking.studioBay || 'Studio', client,
       phone: booking.customer?.phone, email: booking.customer?.email, status: booking.status, raw: booking,
     });
   }

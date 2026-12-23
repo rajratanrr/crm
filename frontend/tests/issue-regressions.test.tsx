@@ -150,13 +150,38 @@ describe('reported CRM workflows', () => {
     const user = userEvent.setup();
     render(<MemoryRouter><FashionBookingsPage /></MemoryRouter>);
     expect(await screen.findByRole('link', { name: 'View shoot' })).toBeTruthy();
-    expect(screen.getByText('Independent rental')).toBeTruthy();
+    expect(screen.getAllByText('Independent rental')).toHaveLength(2);
     await user.click(screen.getByRole('button', { name: 'Shoot calendar' }));
     expect(screen.queryByText('Independent rental')).toBeNull();
     expect(screen.getByRole('link', { name: 'View shoot' }).getAttribute('href')).toContain('projectId=fashion');
     await user.click(screen.getByRole('button', { name: 'Studio rentals' }));
     expect(screen.queryByRole('link', { name: 'View shoot' })).toBeNull();
-    expect(screen.getByText('Independent rental')).toBeTruthy();
+    expect(screen.getAllByText('Independent rental')).toHaveLength(2);
+  });
+
+  it('books the chosen rental client without inheriting a campaign and clears the shoot on client changes', async () => {
+    const renter = { id: 'renter', fullName: 'Test Renter', companyName: 'Test Renter' };
+    const campaign = { ...fashion, shootDate: null };
+    vi.mocked(projectApi.getAll).mockResolvedValue(response([campaign]) as any);
+    vi.mocked(customerApi.getAll).mockResolvedValue(response([customer, renter]) as any);
+    const user = userEvent.setup();
+    render(<MemoryRouter><FashionBookingsPage /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: 'Book this day' }));
+    const client = screen.getByLabelText('Client / Brand') as HTMLSelectElement;
+    expect(client.value).toBe('');
+    await user.selectOptions(client, customer.id);
+    await user.selectOptions(screen.getByLabelText('Linked shoot (optional)'), campaign.id);
+    await user.selectOptions(client, renter.id);
+    expect(screen.queryByRole('option', { name: campaign.name })).toBeNull();
+    const existing = { id: 'old', date, studioBay: '2nd Floor', customerId: renter.id, customer: renter, projectId: campaign.id, project: campaign, status: 'CONFIRMED' };
+    vi.mocked(bookingApi.getAll).mockResolvedValue(response([existing]) as any);
+    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
+    expect(bookingApi.create).toHaveBeenCalledWith(expect.objectContaining({ date, customerId: renter.id, projectId: null }));
+    expect(await screen.findAllByText(renter.fullName)).toHaveLength(2);
+    expect(screen.queryByText(campaign.name)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Edit rental for Test Renter' }));
+    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
+    expect(bookingApi.update).toHaveBeenCalledWith(existing.id, expect.objectContaining({ customerId: renter.id, projectId: null }));
   });
 
   it('saves GST, reloads the saved checkbox and keeps the entered base amount unchanged', async () => {

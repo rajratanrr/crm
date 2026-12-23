@@ -5,7 +5,7 @@ import { useAutoSync } from '../../hooks/useAutoSync';
 import Modal from '../../components/ui/Modal';
 import toast from 'react-hot-toast';
 import { Link } from 'react-router-dom';
-import { buildCalendarItems } from '../../lib/calendar';
+import { buildCalendarItems, rentalClientName } from '../../lib/calendar';
 
 const BAYS = ['2nd Floor', 'Meraki'];
 const BAY_COLORS: Record<string, string> = {
@@ -79,8 +79,8 @@ export default function FashionBookingsPage() {
     .filter(item => view === 'ALL' || item.kind === view)
     .forEach(item => {
       const entry = item.kind === 'RENTAL'
-        ? { ...item.raw, kind: item.kind }
-        : { id: item.raw.id, kind: item.kind, studioBay: 'Shoot', purpose: item.title,
+        ? { ...item.raw, kind: item.kind, title: item.title }
+        : { id: item.raw.id, kind: item.kind, studioBay: 'Shoot', title: item.title,
             project: item.raw, customer: item.raw.customer, status: item.status,
             startTime: '', endTime: '', location: item.location };
       (bookingsByDate[item.dateKey] ||= []).push(entry);
@@ -98,8 +98,8 @@ export default function FashionBookingsPage() {
       date: dateStr || new Date().toISOString().split('T')[0],
       startTime: '09:00 AM',
       endTime: '06:00 PM',
-      projectId: projects[0]?.id || '',
-      customerId: customers[0]?.id || '',
+      projectId: '',
+      customerId: '',
       bookedBy: '',
       purpose: '',
       cost: '',
@@ -116,7 +116,7 @@ export default function FashionBookingsPage() {
       date: b.date ? b.date.split('T')[0] : '',
       startTime: b.startTime || '',
       endTime: b.endTime || '',
-      projectId: b.projectId || '',
+      projectId: b.project?.customerId === b.customerId ? b.projectId || '' : '',
       customerId: b.customerId || '',
       bookedBy: b.bookedBy || '',
       purpose: b.purpose || '',
@@ -239,7 +239,7 @@ export default function FashionBookingsPage() {
                     <div className="space-y-0.5">
                       {dayBookings.slice(0, 2).map((b, i) => (
                         <div key={i} className={`text-[10px] font-semibold px-1 py-0.5 rounded truncate border ${BAY_COLORS[b.studioBay] || 'bg-gray-100 text-gray-600 border-gray-200'}`}>
-                          {b.kind === 'SHOOT' ? b.purpose : b.project?.name || b.studioBay}
+                          {b.title}
                         </div>
                       ))}
                       {dayBookings.length > 2 && (
@@ -294,12 +294,11 @@ export default function FashionBookingsPage() {
                           {b.studioBay}
                         </span>
                         <div>
-                          <div className="text-sm font-semibold text-gray-900">{b.purpose || '—'}</div>
+                          <div className="text-sm font-semibold text-gray-900">{b.title}</div>
                           <div className="text-xs text-gray-400 flex items-center gap-1 mt-0.5">
                             <Clock className="w-3 h-3" /> {b.kind === 'SHOOT' ? b.location : `${b.startTime} – ${b.endTime}`}
-                            {(b.project?.name || b.customer?.fullName) && (
-                              <span className="ml-2 text-gray-500">· {b.project?.name || b.customer?.fullName}</span>
-                            )}
+                            {b.kind === 'SHOOT' && b.customer?.fullName && <span>· {b.customer.fullName}</span>}
+                            {b.purpose && b.purpose !== b.title && <span>· {b.purpose}</span>}
                           </div>
                         </div>
                       </div>
@@ -313,7 +312,7 @@ export default function FashionBookingsPage() {
                           {b.status}
                         </span>
                         {b.kind === 'SHOOT' ? <Link className="text-xs text-blue-600 hover:underline" to={`/fashion/projects?projectId=${b.id}`}>View shoot</Link> : <div className="flex items-center gap-1">
-                          <button onClick={() => openEditModal(b)} className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors">
+                          <button aria-label={`Edit rental for ${b.title}`} onClick={() => openEditModal(b)} className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors">
                             <Edit2 className="w-3.5 h-3.5" />
                           </button>
                           <button onClick={() => handleDelete(b.id)} className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors">
@@ -361,11 +360,11 @@ export default function FashionBookingsPage() {
                 placeholder="06:00 PM" className="w-full px-3 py-2 text-xs border border-gray-200 rounded-lg outline-none focus:border-[#C59B27]" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-700 mb-1">Client / Brand</label>
-              <select value={form.customerId} onChange={(e) => setForm({ ...form, customerId: e.target.value })}
+              <label htmlFor="rental-client" className="block text-xs font-medium text-gray-700 mb-1">Client / Brand</label>
+              <select id="rental-client" value={form.customerId} onChange={(e) => setForm({ ...form, customerId: e.target.value, projectId: '' })}
                 className="w-full px-3 py-2 text-xs border border-gray-200 rounded-lg outline-none bg-white focus:border-[#C59B27]">
                 <option value="">-- Select Client --</option>
-                {customers.map((c) => <option key={c.id} value={c.id}>{c.fullName} {c.companyName ? `(${c.companyName})` : ''}</option>)}
+                {customers.map((c) => <option key={c.id} value={c.id}>{rentalClientName(c)}</option>)}
               </select>
             </div>
             <div>
@@ -396,6 +395,14 @@ export default function FashionBookingsPage() {
                 <option value="CANCELLED">Cancelled</option>
               </select>
             </div>
+            {form.customerId && <div>
+              <label htmlFor="rental-project" className="block text-xs font-medium text-gray-700 mb-1">Linked shoot (optional)</label>
+              <select id="rental-project" value={form.projectId} onChange={e => setForm({ ...form, projectId: e.target.value })}
+                className="w-full px-3 py-2 text-xs border border-gray-200 rounded-lg outline-none bg-white focus:border-[#C59B27]">
+                <option value="">Rental only</option>
+                {projects.filter(p => p.customerId === form.customerId).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </div>}
           </div>
           <div>
             <label className="block text-xs font-medium text-gray-700 mb-1">Purpose / Shoot Details</label>

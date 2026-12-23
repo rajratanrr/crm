@@ -632,18 +632,39 @@ export const getBookings = asyncHandler(async (req: Request, res: Response) => {
     include: { project: true, customer: true },
     orderBy: { date: 'asc' },
   });
-  res.json({ success: true, data: bookings });
+  // Older versions silently submitted the first project alongside the chosen renter.
+  const data = bookings.map(b => b.customerId && b.project && b.project.customerId !== b.customerId
+    ? { ...b, projectId: null, project: null } : b);
+  res.json({ success: true, data });
 });
 
+async function bookingLinks(body: { customerId?: string; projectId?: string }, current?: { customerId: string | null; projectId: string | null }) {
+  const customerId = body.customerId === undefined ? current?.customerId ?? null : body.customerId || null;
+  const projectId = body.projectId === undefined ? current?.projectId ?? null : body.projectId || null;
+  if (!projectId) return { customerId, projectId: null };
+  const project = await prisma.project.findUnique({ where: { id: projectId }, select: { customerId: true } });
+  if (!project) throw ApiError.badRequest('Linked shoot not found');
+  if ((customerId && project.customerId !== customerId) || (body.customerId !== undefined && !customerId)) {
+    if (body.projectId === undefined) return { customerId, projectId: null };
+    throw ApiError.badRequest('Choose a shoot belonging to the selected rental client or select Rental only.');
+  }
+  return { customerId, projectId };
+}
+
 export const createBooking = asyncHandler(async (req: Request, res: Response) => {
-  const { studioBay, bayName, date, startTime, endTime, projectId, customerId, bookedBy, purpose, cost, totalAmount, notes } = req.body;
+  const { studioBay, bayName, date, startTime, endTime, bookedBy, purpose, cost, totalAmount, notes, status } = req.body;
   const finalBay = studioBay || bayName;
   const finalCost = cost || totalAmount;
   if (!finalBay || !date) throw new ApiError(400, 'Studio bay and date are required');
-  const count = await prisma.studioBooking.count();
-  const bookingNumber = `BK-${String(count + 1).padStart(4, '0')}`;
+  const links = await bookingLinks(req.body);
+  // A cancellation can leave a gap, so count + 1 may already be in use.
+  let next = await prisma.studioBooking.count() + 1;
+  let bookingNumber = `BK-${String(next).padStart(4, '0')}`;
+  while (await prisma.studioBooking.findUnique({ where: { bookingNumber }, select: { id: true } })) {
+    bookingNumber = `BK-${String(++next).padStart(4, '0')}`;
+  }
   const booking = await prisma.studioBooking.create({
-    data: { bookingNumber, studioBay: finalBay, date: new Date(date), startTime, endTime, projectId: projectId || null, customerId: customerId || null, bookedBy, purpose, cost: finalCost ? Number(finalCost) : null, notes },
+    data: { bookingNumber, studioBay: finalBay, date: new Date(date), startTime, endTime, ...links, bookedBy, purpose, cost: finalCost ? Number(finalCost) : null, notes, status },
     include: { project: true, customer: true },
   });
   res.status(201).json({ success: true, data: booking });
@@ -651,12 +672,14 @@ export const createBooking = asyncHandler(async (req: Request, res: Response) =>
 
 export const updateBooking = asyncHandler(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const data: any = { ...req.body };
+  const current = await prisma.studioBooking.findUnique({ where: { id }, select: { customerId: true, projectId: true } });
+  if (!current) throw ApiError.notFound('Booking not found');
+  const data: any = { ...req.body, ...await bookingLinks(req.body, current) };
   if (data.date) data.date = new Date(data.date);
   if (data.cost !== undefined) data.cost = data.cost ? Number(data.cost) : null;
   delete data.id; delete data.createdAt; delete data.updatedAt;
   delete data.bookingNumber; delete data.project; delete data.customer;
-  const booking = await prisma.studioBooking.update({ where: { id }, data, include: { project: true, customer: true } });
+  const booking = await prisma.studioBooking.update({ where: { id, ...current }, data, include: { project: true, customer: true } });
   res.json({ success: true, data: booking });
 });
 

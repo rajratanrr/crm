@@ -61,6 +61,7 @@ after(async () => {
   if (prisma) {
     const projects = await prisma.project.findMany({ where: { customerId: { in: customers } }, select: { id: true } });
     const projectIds = projects.map((p: any) => p.id);
+    await prisma.studioBooking.deleteMany({ where: { customerId: { in: customers } } });
     const events = await prisma.event.findMany({ where: { customerId: { in: customers } }, select: { id: true } });
     await prisma.eventAssignment.deleteMany({ where: { eventId: { in: events.map((e: any) => e.id) } } });
     await prisma.invoice.deleteMany({ where: { customerId: { in: customers } } });
@@ -275,6 +276,33 @@ test('calendar merges fashion shoots and rentals, uses project names, and does n
   assert.equal(items.find(item => item.kind === 'RENTAL')?.location, '2nd Floor');
   assert.equal(items.find(item => item.kind === 'SHOOT')?.title, 'Brand Campaign');
   assert.equal(buildCalendarItems([...events, { id: 'fashion-event', projectId: 'f1', startDate: '2026-12-22' }], bookings, projects).length, 7);
+});
+
+test('rentals stay with the chosen client across saves, cross-client edits and unrelated project deletion', async () => {
+  const first = await customer();
+  const renter = await customer();
+  const project = await api('/projects', 'POST', { name: 'Unrelated campaign', customerId: first.id, projectType: 'FASHION' }, token, 201);
+  const slot = { studioBay: '2nd Floor', date: '2026-12-25', customerId: renter.id };
+  await api('/bookings', 'POST', { ...slot, projectId: project.id }, token, 400);
+  const rental = await api('/bookings', 'POST', slot, token, 201);
+  assert.equal(rental.customer.id, renter.id);
+  assert.equal(rental.projectId, null);
+  const path = '/bookings/' + rental.id;
+  await api(path, 'PUT', { projectId: project.id }, token, 400);
+  await api(path, 'PUT', { customerId: first.id, projectId: project.id });
+  const changed = await api(path, 'PUT', { customerId: renter.id });
+  assert.equal(changed.customer.id, renter.id);
+  assert.equal(changed.projectId, null);
+  // Reproduce a record written by the old form.
+  await prisma.studioBooking.update({ where: { id: rental.id }, data: { projectId: project.id } });
+  const legacy = (await api('/bookings')).find((b: any) => b.id === rental.id);
+  assert.equal(legacy.project, null);
+  assert.equal(buildCalendarItems([], [legacy], [project])[0].title, renter.fullName);
+  assert.equal((await api('/projects/' + project.id)).studioBookings.length, 0);
+  await api('/projects/' + project.id, 'DELETE');
+  const kept = await prisma.studioBooking.findUniqueOrThrow({ where: { id: rental.id } });
+  assert.equal(kept.customerId, renter.id);
+  assert.equal(kept.projectId, null);
 });
 
 test('zero-priced shoots never inherit internal costs; pending payments and refunds preserve the balance', () => {

@@ -263,6 +263,9 @@ export const deleteCustomer = asyncHandler(async (req: Request, res: Response) =
   if (projectIds.length > 0) {
     await prisma.fashionGarmentRequirement.deleteMany({ where: { projectId: { in: projectIds } } });
     await prisma.fashionProjectModel.deleteMany({ where: { projectId: { in: projectIds } } });
+    await prisma.studioBooking.updateMany({
+      where: { projectId: { in: projectIds }, customerId: { not: id } }, data: { projectId: null },
+    });
     await prisma.studioBooking.deleteMany({ where: { projectId: { in: projectIds } } });
     await prisma.project.deleteMany({ where: { customerId: id } });
   }
