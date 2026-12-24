@@ -64,7 +64,7 @@ const navigationSections = [
       { label: 'Fashion Shoots', route: '/fashion/projects', icon: Shirt },
       { label: 'Fashion Clients', route: '/fashion/clients', icon: Users },
       { label: 'Models', route: '/fashion/models', icon: UserCircle },
-      { label: 'Studio Calendar (For Rent)', route: '/fashion/bookings', icon: CalendarDays },
+      { label: 'Studio Calendar', route: '/fashion/bookings', icon: CalendarDays },
       { label: 'Employees', route: '/fashion/employees', icon: UsersRound },
       { label: 'Payments', route: '/fashion/payments', icon: CreditCard },
     ],

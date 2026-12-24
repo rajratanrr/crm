@@ -270,7 +270,7 @@ describe('reported CRM workflows', () => {
     expect(menus).toHaveLength(2);
     for (const menu of menus) {
       expect(within(menu).getByRole('link', { name: 'Fashion Shoots' }).getAttribute('href')).toBe('/fashion/projects');
-      expect(within(menu).getByRole('link', { name: 'Studio Calendar (For Rent)' }).getAttribute('href')).toBe('/fashion/bookings');
+      expect(within(menu).getByRole('link', { name: 'Studio Calendar' }).getAttribute('href')).toBe('/fashion/bookings');
     }
   });
 
