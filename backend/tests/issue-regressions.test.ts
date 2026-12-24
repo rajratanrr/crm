@@ -369,6 +369,8 @@ test('rentals stay with the chosen client across saves, cross-client edits and u
   const kept = await prisma.studioBooking.findUniqueOrThrow({ where: { id: rental.id } });
   assert.equal(kept.customerId, renter.id);
   assert.equal(kept.projectId, null);
+  await api(path, 'DELETE');
+  assert.equal((await api('/bookings')).some((b: any) => b.id === rental.id), false);
 });
 
 test('zero-priced shoots never inherit internal costs; pending payments and refunds preserve the balance', () => {

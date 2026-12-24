@@ -40,6 +40,7 @@ import FashionProjectsPage from './pages/fashion/FashionProjectsPage';
 import FashionClientsPage from './pages/fashion/FashionClientsPage';
 import FashionModelsPage from './pages/fashion/FashionModelsPage';
 import FashionGarmentsPage from './pages/fashion/FashionGarmentsPage';
+import FashionBookingsPage from './pages/fashion/FashionBookingsPage';
 import FashionPaymentsPage from './pages/fashion/FashionPaymentsPage';
 import FashionDeliverablesPage from './pages/fashion/FashionDeliverablesPage';
 
@@ -113,7 +114,7 @@ export default function App() {
               <Route path="/fashion/clients" element={<FashionClientsPage />} />
               <Route path="/fashion/models" element={<FashionModelsPage />} />
               <Route path="/fashion/garments" element={<FashionGarmentsPage />} />
-              <Route path="/fashion/bookings" element={<Navigate to="/fashion/projects" replace />} />
+              <Route path="/fashion/bookings" element={<FashionBookingsPage />} />
               <Route path="/fashion/employees" element={<TeamPage domain="FASHION" />} />
               <Route path="/fashion/payments" element={<FashionPaymentsPage />} />
               <Route path="/fashion/deliverables" element={<Navigate to="/fashion/projects" replace />} />

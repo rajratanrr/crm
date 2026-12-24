@@ -220,7 +220,7 @@ export default function GlobalPaymentsPage({ domainFilter }: { domainFilter?: 'W
   const pageDesc = domainFilter === 'WEDDING'
     ? 'Advance deposits, milestone installments, and balances for Wedding Shoot contracts & projects'
     : domainFilter === 'FASHION'
-    ? 'Payments, retainers, and billing for fashion lookbooks and campaigns'
+    ? 'Payments, retainers, and billing for Fashion lookbooks, campaigns, and studio bookings'
     : 'Consolidated payment records and financial telemetry across Wedding Shoot and Studio Fashion';
 
   return (

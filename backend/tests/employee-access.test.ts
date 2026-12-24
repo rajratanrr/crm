@@ -125,6 +125,7 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       'auth/users',
       'payments',
       'projects',
+      'bookings',
       'events',
       'clients',
       'contracts',
@@ -139,6 +140,7 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       await call(worker, path, undefined, 403);
     }
     await call(mgr, 'auth/register', {}, 403);
+    await call(mgr, 'bookings', {}, 403);
     await call(mgr, 'auth/users/' + staff.id + '/toggle', {}, 403, 'PATCH');
     await call(worker, 'projects/' + p.id, undefined, 403, 'DELETE');
     await call(boss, 'auth/users/' + owner.id + '/toggle', {}, 403, 'PATCH');

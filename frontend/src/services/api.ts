@@ -214,9 +214,12 @@ export const garmentApi = {
   delete: (id: string) => api.delete(`/garments/${id}`),
 };
 
-// Existing studio reservations remain visible on the shared calendar.
+// Studio rentals and the shared calendar use the same reservations.
 export const fashionBookingApi = {
   getAll: (params?: any) => api.get('/bookings', { params }),
+  create: (data: any) => api.post('/bookings', data),
+  update: (id: string, data: any) => api.put(`/bookings/${id}`, data),
+  delete: (id: string) => api.delete(`/bookings/${id}`),
 };
 
 // Attendance

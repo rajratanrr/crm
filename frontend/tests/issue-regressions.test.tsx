@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useAutoSync } from '../src/hooks/useAutoSync';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
+import { Toaster } from 'react-hot-toast';
+import FashionBookingsPage from '../src/pages/fashion/FashionBookingsPage';
 import CalendarPage from '../src/pages/calendar/CalendarPage';
 import TeamBookingPage from '../src/pages/team/TeamBookingPage';
 import { businessDate } from '../src/lib/finance';
@@ -262,15 +264,97 @@ describe('reported CRM workflows', () => {
     ]));
   });
 
-  it('removes the rental section from desktop and mobile navigation while retaining Fashion Shoots', () => {
+  it('opens the studio rental calendar from both desktop and mobile Fashion menus', () => {
     render(<MemoryRouter><Sidebar /></MemoryRouter>);
     const menus = screen.getAllByRole('navigation');
     expect(menus).toHaveLength(2);
     for (const menu of menus) {
       expect(within(menu).getByRole('link', { name: 'Fashion Shoots' }).getAttribute('href')).toBe('/fashion/projects');
-      expect(menu.querySelector('a[href="/fashion/bookings"]')).toBeNull();
-      expect(within(menu).queryByText(/Studio Calendar|For Rent/i)).toBeNull();
+      expect(within(menu).getByRole('link', { name: 'Studio Calendar (For Rent)' }).getAttribute('href')).toBe('/fashion/bookings');
     }
+  });
+
+  it('shows fashion shoots without rentals and lets the studio calendar filter both kinds', async () => {
+    vi.mocked(projectApi.getAll).mockResolvedValue(response([fashion]) as any);
+    vi.mocked(fashionBookingApi.getAll).mockResolvedValue(response([{ id: 'rental', date, studioBay: '2nd Floor', purpose: 'Independent rental', status: 'CONFIRMED' }]) as any);
+    const user = userEvent.setup();
+    render(<MemoryRouter><FashionBookingsPage /></MemoryRouter>);
+    expect(await screen.findByRole('link', { name: 'View shoot' })).toBeTruthy();
+    expect(screen.getAllByText('Independent rental')).toHaveLength(2);
+    await user.click(screen.getByRole('button', { name: 'Shoot calendar' }));
+    expect(screen.queryByText('Independent rental')).toBeNull();
+    expect(screen.getByRole('link', { name: 'View shoot' }).getAttribute('href')).toContain('projectId=fashion');
+    await user.click(screen.getByRole('button', { name: 'Studio rentals' }));
+    expect(screen.queryByRole('link', { name: 'View shoot' })).toBeNull();
+    expect(screen.getAllByText('Independent rental')).toHaveLength(2);
+  });
+
+  it('books the chosen rental client without inheriting a campaign and clears the shoot on client changes', async () => {
+    const renter = { id: 'renter', fullName: 'Test Renter', companyName: 'Test Renter' };
+    const campaign = { ...fashion, shootDate: null };
+    vi.mocked(projectApi.getAll).mockResolvedValue(response([campaign]) as any);
+    vi.mocked(customerApi.getAll).mockResolvedValue(response([customer, renter]) as any);
+    const user = userEvent.setup();
+    render(<MemoryRouter><FashionBookingsPage /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: 'Book this day' }));
+    const client = screen.getByLabelText('Client / Brand') as HTMLSelectElement;
+    expect(client.value).toBe('');
+    await user.selectOptions(client, customer.id);
+    await user.selectOptions(screen.getByLabelText('Linked shoot (optional)'), campaign.id);
+    await user.selectOptions(client, renter.id);
+    expect(screen.queryByRole('option', { name: campaign.name })).toBeNull();
+    const existing = { id: 'old', date, studioBay: '2nd Floor', customerId: renter.id, customer: renter, projectId: campaign.id, project: campaign, status: 'CONFIRMED' };
+    vi.mocked(fashionBookingApi.getAll).mockResolvedValue(response([existing]) as any);
+    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
+    expect(fashionBookingApi.create).toHaveBeenCalledWith(expect.objectContaining({ date, customerId: renter.id, projectId: null }));
+    expect(await screen.findAllByText(renter.fullName)).toHaveLength(2);
+    expect(screen.queryByText(campaign.name)).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Edit rental for Test Renter' }));
+    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
+    expect(fashionBookingApi.update).toHaveBeenCalledWith(existing.id, expect.objectContaining({ customerId: renter.id, projectId: null }));
+  });
+
+  it('tells the user when a chosen shoot became unavailable but the rental was saved', async ({ onTestFinished }) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    vi.mocked(projectApi.getAll).mockResolvedValue(response([fashion]) as any);
+    vi.mocked(fashionBookingApi.create).mockResolvedValue(response({ customerId: customer.id, projectId: null }) as any);
+    const user = userEvent.setup();
+    render(<MemoryRouter><Toaster /><FashionBookingsPage /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: 'Book this day' }));
+    await user.selectOptions(screen.getByLabelText('Client / Brand'), customer.id);
+    await user.selectOptions(screen.getByLabelText('Linked shoot (optional)'), fashion.id);
+    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
+    expect(fashionBookingApi.create).toHaveBeenCalledWith(expect.objectContaining({ customerId: customer.id, projectId: fashion.id }));
+    expect(await screen.findByText(/Rental saved without a shoot/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Save Booking' })).toBeNull();
+  });
+
+  it('shows a rental on its saved date and removes only the confirmed cancellation', async ({ onTestFinished }) => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    onTestFinished(() => confirm.mockRestore());
+    const booking = { id: 'meraki', date: '2030-04-09', studioBay: 'Meraki', purpose: 'Lookbook', status: 'CONFIRMED', cost: 5000 };
+    const user = userEvent.setup();
+    render(<MemoryRouter><FashionBookingsPage /></MemoryRouter>);
+    await user.click(await screen.findByRole('button', { name: 'Shoot calendar' }));
+    await user.click(await screen.findByRole('button', { name: 'Book this day' }));
+    await user.selectOptions(screen.getByLabelText(/Studio Bay/), booking.studioBay);
+    fireEvent.change(screen.getByLabelText('Date *'), { target: { value: booking.date } });
+    await user.type(screen.getByLabelText(/Rental Cost/), String(booking.cost));
+    await user.type(screen.getByLabelText('Purpose / Shoot Details'), booking.purpose);
+    vi.mocked(fashionBookingApi.getAll).mockResolvedValue(response([booking]) as any);
+    await user.click(screen.getByRole('button', { name: 'Save Booking' }));
+    expect(fashionBookingApi.create).toHaveBeenCalledWith(expect.objectContaining({
+      studioBay: 'Meraki', date: booking.date, cost: 5000, purpose: 'Lookbook', projectId: null, customerId: null,
+    }));
+    expect(await screen.findByRole('heading', { name: '9 April 2030' })).toBeTruthy();
+    const cancel = await screen.findByRole('button', { name: 'Cancel rental for Lookbook' });
+    await user.click(cancel);
+    expect(fashionBookingApi.delete).not.toHaveBeenCalled();
+    vi.mocked(fashionBookingApi.getAll).mockResolvedValue(response([]) as any);
+    await user.click(cancel);
+    expect(fashionBookingApi.delete).toHaveBeenCalledWith(booking.id);
+    await waitFor(() => expect(screen.queryByText('Lookbook')).toBeNull());
   });
 
   it('keeps shoots and existing reservations on the shared calendar without a rental form', async () => {
