@@ -451,6 +451,7 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       }
     }
     await write('crew', 's', { employeeId, role: 'Editor' }, eventId, 403);
+    await write('crew', 's', { bookingId: shoot.assignments[0].id, previousRole: 'Photographer', role: 'DRONE' }, eventId, 403);
     await write('crew', 's', { remove: shoot.assignments[0].id }, eventId, 403);
     await write('manage', 's', { employeeId }, otherTask.id, 403);
     await write('delivery', 's', { employeeId, operation: 'ADD' }, asset.id, 403);
@@ -518,13 +519,24 @@ test('Owner and employee access on an empty disposable PostgreSQL database', { s
       assert.equal((await card(hidden.id)).projectAssigned, !remove);
     }
   });
-  await t.test('manager preset can book crew without financial or owner controls', async () => {
+  await t.test('manager preset can book crew and edit roles without financial or owner controls', async () => {
     await save(data.preset.MANAGER);
     const reception = await db.event.findFirstOrThrow({ where: { eventName: 'Reception' } });
     await write('crew', 's', { employeeId, role: 'Editor' }, reception.id);
     const booking = await db.eventAssignment.findFirstOrThrow({
       where: { eventId: reception.id, employeeId },
     });
+    const row = (await call(worker, records('crew'))).find((e: any) => e.id === reception.id);
+    const assigned = row.bookings.find((b: any) => b.id === booking.id);
+    assert.deepEqual(assigned, { id: booking.id, name: employee.name, role: 'Editor' });
+    const edit = { bookingId: booking.id, previousRole: assigned.role, role: 'Editor, DRONE' };
+    await write('crew', 's', edit, event.id, 403);
+    await write('crew', 's', edit, reception.id);
+    assert.deepEqual(await db.eventAssignment.findUnique({ where: { id: booking.id } }), { ...booking, role: edit.role });
+    await write('crew', 's', edit, reception.id, 403);
+    await save({ crew: 'v*' });
+    await write('crew', 's', { ...edit, previousRole: edit.role }, reception.id, 403);
+    await save(data.preset.MANAGER);
     await call(worker, records('pay'), undefined, 403);
     await call(worker, records('contact'), undefined, 403);
     await call(worker, 'access/admin', undefined, 403);

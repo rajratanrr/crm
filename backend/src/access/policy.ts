@@ -13,7 +13,7 @@ export const sections = {
     'View lists every project in this department. Changes and exports are limited to assigned projects. Add creates a new project assigned to its creator.',
   ],
   events: ['Calendar & shoots', 'vaex', 'Dates, times, event brief and venue.'],
-  crew: ['Team Booking', 'vsx', 'View bookings. Assign allows booking or removing crew.'],
+  crew: ['Team Booking', 'vsx', 'View bookings. Assign allows booking crew, editing roles and removing crew.'],
   tasks: ['Task status', 've', 'Update progress only.'],
   manage: ['Task management', 'vaesx', 'Create tasks, change details and assign work.'],
   delivery: ['Deliverables', 'vaesx', 'Work links and progress. Only owners can release files to clients.'],

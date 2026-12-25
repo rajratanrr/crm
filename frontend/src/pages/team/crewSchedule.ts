@@ -1,15 +1,21 @@
-type Assignment = {
+export function splitRoles(value?: string | null) {
+  const roles = (value || '').split(',').map(role => role.trim()).filter(Boolean);
+  return [...new Set(roles)];
+}
+
+export type Assignment = {
   id: string;
   employeeId: string;
   employee?: { id: string; name: string };
-  role?: string;
-  notes?: string;
+  role?: string | null;
+  notes?: string | null;
   status?: string;
 };
 
-type Shoot = {
+export type Shoot = {
   id: string;
   eventName: string;
+  projectId?: string | null;
   project?: { name: string };
   customer?: { fullName: string };
   startDate: string;

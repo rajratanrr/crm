@@ -42,9 +42,19 @@ export const createAssignmentSchema = z.object({
   notes: z.string().optional().nullable(),
 });
 
+export const assignmentRole = z.string().trim().min(1).max(1000);
 export const createAssignmentsSchema = z.object({
-  assignments: z.array(createAssignmentSchema.extend({ role: z.string().trim().min(1).max(1000) })).min(1),
+  assignments: z.array(createAssignmentSchema.extend({
+    role: assignmentRole,
+    // An explicit null means a new booking. Older clients omit this field.
+    previous: z.object({
+      id: z.string().min(1),
+      role: z.string().nullable(),
+      notes: z.string().nullable(),
+    }).nullable().optional(),
+  })).min(1),
 }).refine(data => new Set(data.assignments.map(a => a.employeeId)).size === data.assignments.length, 'Select each employee only once');
 
+export type SaveAssignmentsInput = z.infer<typeof createAssignmentsSchema>;
 export type CreateEventInput = z.infer<typeof createEventSchema>;
 export type UpdateEventInput = z.infer<typeof updateEventSchema>;

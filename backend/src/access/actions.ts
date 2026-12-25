@@ -36,6 +36,7 @@ import {
 } from './policy';
 import { DB, Identity, log } from './security';
 import { ApiError } from '../utils/ApiError';
+import { assignmentRole } from '../validators/event.validator';
 
 type Choice = { id: string; name: string };
 type Input = { key: string; label: string; type: string; options?: Choice[]; optional?: boolean };
@@ -323,6 +324,23 @@ export async function modify(
       })
     : null;
   if ((a === 'a') !== !id || (id && !old)) throw denied();
+  if (k === 'crew' && a === 's' && values && typeof values === 'object' && 'bookingId' in values) {
+    if (old.status === 'CANCELLED') throw denied();
+    const { bookingId, previousRole, role } = parse(
+      z.object({ bookingId: z.string().min(1), previousRole: z.string().nullable(), role: assignmentRole }).strict(),
+      values
+    );
+    const updated = await tx.eventAssignment.updateMany({
+      where: {
+        id: bookingId, eventId: id, role: previousRole, status: { not: 'CANCELLED' },
+        employee: { isActive: true, domain: d },
+        ...(!all(who, d, k) && { employeeId: who.employeeId }),
+      },
+      data: { role },
+    });
+    if (!updated.count) throw denied();
+    return log(tx, actor, k, 'Updated booking roles', { id, d, assignmentId: bookingId });
+  }
   if (k === 'crew' && a === 's' && values && typeof values === 'object' && 'remove' in values) {
     const { remove } = parse(z.object({ remove: z.string().min(1) }).strict(), values);
     const removed = await tx.eventAssignment.deleteMany({

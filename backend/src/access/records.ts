@@ -167,7 +167,7 @@ async function sectionRecords(tx: DB, who: Access, d: Domain, k: Section, where:
         project: project?.name,
         crew: assignments.map((a) => a.employee.name + ' · ' + (a.role || 'Crew')).join(', '),
         ...(who.rules[d].crew.includes('s') && !exporting
-          ? { bookings: assignments.map((a) => ({ id: a.id, name: a.employee.name })) }
+          ? { bookings: assignments.map((a) => ({ id: a.id, name: a.employee.name, role: a.role })) }
           : {}),
       }));
     }

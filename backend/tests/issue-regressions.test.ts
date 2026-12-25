@@ -210,6 +210,54 @@ test('wedding contact, schedule times, requirements and distinct crew roles surv
   assert.equal(emptied.deliverables.length, 0);
 });
 
+test('booking edits keep the assignment, other dates and crew, and roll back stale changes', async () => {
+  const client = await customer('WEDDING');
+  const makeShoot = (date: string) => prisma.event.create({ data: {
+    eventCode: randomUUID().slice(0, 24), customerId: client.id, eventName: 'Pre-wedding',
+    eventType: 'PRE_WEDDING', startDate: new Date(date),
+  } });
+  const shoot = await makeShoot('2027-02-11');
+  const later = await makeShoot('2027-02-12');
+  const crew = await Promise.all(['Camera', 'Video', 'Operator'].map(name =>
+    prisma.employee.create({ data: { name, role: 'PHOTOGRAPHER' } })));
+  employees.push(...crew.map(e => e.id));
+  const [camera, video, operator] = crew;
+  const book = (eventId: string, employeeId: string, role: string) =>
+    prisma.eventAssignment.create({ data: {
+      eventId, employeeId, role, notes: 'Meet at gate', status: 'CONFIRMED',
+      callTime: new Date('1970-01-01T06:45:00Z'),
+    } });
+  const a = await book(shoot.id, camera.id, 'CANDID_PHOTOGRAPHER');
+  const b = await book(shoot.id, video.id, 'VIDEOGRAPHER');
+  const c = await book(later.id, camera.id, 'EDITOR');
+  const previous = { id: a.id, role: a.role, notes: a.notes };
+  const edit = { employeeId: camera.id, role: 'CANDID_PHOTOGRAPHER, DRONE', notes: a.notes, previous };
+  const extra = { employeeId: operator.id, role: 'DRONE', notes: 'Bring batteries', previous: null };
+  const save = (eventId: string, assignments: any[], status = 200) =>
+    api('/events/' + eventId + '/assignments', 'PUT', { assignments }, token, status);
+  const read = (id: string) => prisma.eventAssignment.findUnique({ where: { id } });
+
+  await save(later.id, [edit], 409);
+  await save(shoot.id, [{ ...edit, employeeId: video.id }], 409);
+  await save(shoot.id, [edit, { ...extra, employeeId: video.id }], 409);
+  assert.deepEqual(await read(a.id), a);
+  const [changed, added] = await save(shoot.id, [edit, extra]);
+  assert.equal(changed.id, a.id);
+  assert.equal(added.employeeId, operator.id);
+  assert.equal(added.notes, extra.notes);
+  assert.deepEqual(await read(a.id), { ...a, role: edit.role });
+  assert.deepEqual(await read(b.id), b);
+  assert.deepEqual(await read(c.id), c);
+  const calendar = await api('/events/calendar?start=2027-02-11&end=2027-02-11');
+  assert.equal(calendar.find((e: any) => e.id === shoot.id).assignments.find((r: any) => r.id === a.id).role, edit.role);
+
+  await save(shoot.id, [{ ...edit, role: 'OTHER' }], 409);
+  await save(shoot.id, [{ ...edit, previous: { ...previous, role: edit.role, notes: 'Old note' } }], 409);
+  await api('/events/' + shoot.id + '/assignments/' + a.id, 'DELETE');
+  await save(shoot.id, [edit], 409);
+  assert.equal(await prisma.eventAssignment.count({ where: { eventId: shoot.id, employeeId: camera.id } }), 0);
+});
+
 test('project deletion removes its events and crew everywhere, preserving other shoots for the same client', async () => {
   const client = await customer('WEDDING');
   const create = (name: string) => api('/projects', 'POST', {

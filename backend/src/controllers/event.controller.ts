@@ -4,6 +4,7 @@ import { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler';
 import { ApiError } from '../utils/ApiError';
 import { generateEventCode } from '../utils/generateCode';
+import type { SaveAssignmentsInput } from '../validators/event.validator';
 
 
 
@@ -148,13 +149,31 @@ export const deleteAssignment = asyncHandler(async (req: Request, res: Response)
 
 export const saveAssignments = asyncHandler(async (req: Request, res: Response) => {
   const eventId = req.params.id;
+  const { assignments: changes }: SaveAssignmentsInput = req.body;
   const assignments = await prisma.$transaction(async tx => {
     if (!await tx.event.findUnique({ where: { id: eventId } })) throw ApiError.notFound('Event not found');
-    const ids = req.body.assignments.map((a: any) => a.employeeId);
+    const ids = changes.map(a => a.employeeId);
     const count = await tx.employee.count({ where: { id: { in: ids }, isActive: true } });
     if (count !== ids.length) throw ApiError.badRequest('Select active crew members');
-    return Promise.all(req.body.assignments.map((assignment: any) => {
-      const { employeeId, role, notes } = assignment;
+    return Promise.all(changes.map(async ({ employeeId, role, notes, previous }) => {
+      // Match the exact booking the user opened, including its original values.
+      // An edit must never recreate a removed assignment or overwrite a newer one.
+      if (previous) {
+        const [updated] = await tx.eventAssignment.updateManyAndReturn({
+          where: { eventId, employeeId, id: previous.id, role: previous.role, notes: previous.notes },
+          data: { role, notes },
+          include: { employee: true },
+        });
+        if (!updated) throw ApiError.conflict('This booking changed or was removed. Reopen it to see the latest details.');
+        return updated;
+      }
+      if (previous === null) {
+        return tx.eventAssignment.create({
+          data: { eventId, employeeId, role, notes },
+          include: { employee: true },
+        });
+      }
+      // Backwards compatibility for the original bulk booking form.
       return tx.eventAssignment.upsert({
         where: { eventId_employeeId: { eventId, employeeId } },
         create: { eventId, employeeId, role, notes },

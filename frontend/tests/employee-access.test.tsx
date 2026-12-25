@@ -185,6 +185,28 @@ it('shows all projects, searches them and only offers edits on assigned cards', 
   expect(api.post).not.toHaveBeenCalled();
 });
 
+it('lets an authorized employee add a service to one existing crew booking', async () => {
+  const u = userEvent.setup();
+  vi.mocked(api.get).mockImplementation(async (path) =>
+    path === '/access/me'
+      ? response({ sections: { crew: ['Team Booking'] }, rules: { WEDDING: { crew: 'vs*' } } })
+      : response([{
+          id: 'event', eventName: 'Wedding', startDate: '2027-01-18',
+          bookings: [{ id: 'b', name: 'Crew', role: 'CANDID_PHOTOGRAPHER' }],
+        }])
+  );
+  vi.mocked(api.post).mockResolvedValue(response({}));
+  show(<StaffWorkspace />);
+  await u.click(await screen.findByRole('button', { name: 'Edit roles for Crew' }));
+  const dialog = within(screen.getByRole('dialog'));
+  await u.click(dialog.getByRole('checkbox', { name: 'Drone' }));
+  await u.click(dialog.getByRole('button', { name: 'Save changes' }));
+  expect(api.post).toHaveBeenCalledWith('/access/records', {
+    domain: 'WEDDING', section: 'crew', action: 's', id: 'event',
+    values: { bookingId: 'b', previousRole: 'CANDID_PHOTOGRAPHER', role: 'CANDID_PHOTOGRAPHER, DRONE' },
+  });
+});
+
 it('hides actions on work belonging to a read-only project even with All records', async () => {
   vi.mocked(api.get).mockImplementation(async (path) =>
     path === '/access/me'

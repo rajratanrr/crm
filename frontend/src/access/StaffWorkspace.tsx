@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import Modal from '../components/ui/Modal';
+import BookingRoles from '../pages/team/BookingRoles';
+import { splitRoles } from '../pages/team/crewSchedule';
 import { useAuth } from '../lib/auth';
 import api from '../lib/api';
 
@@ -61,7 +63,8 @@ export function Brand({ sub }: { sub: string }) {
 }
 
 type Row = Record<string, any>;
-type Edit = { action: string; row?: Row };
+type Booking = { id: string; name: string; role: string | null };
+type Edit = { action: string; row?: Row; booking?: Booking };
 const omitted = ['id', 'bookings', 'expiresAt', 'requestStatus', 'projectAssigned', 'readOnly'];
 const readOnly = (section: string, row: Row) =>
   !!row.readOnly || (section === 'project' && row.projectAssigned !== true);
@@ -170,16 +173,22 @@ export function RecordGrid({
                     Assign
                   </button>
                 )}
-                {row.bookings?.map((b: Row) => (
-                  <button
-                    key={b.id}
-                    className="underline"
-                    onClick={() =>
-                      edit({ row: { ...row, remove: b.id, crewName: b.name }, action: 'remove' })
-                    }
-                  >
-                    Unassign {b.name}
-                  </button>
+                {rule.includes('s') && row.bookings?.map((b: Booking) => (
+                  <div key={b.id} className="flex flex-wrap items-center gap-3">
+                    {row.status !== 'CANCELLED' && b.role !== undefined && (
+                      <button className="btn-outline" onClick={() => edit({ row, action: 's', booking: b })}>
+                        Edit roles for {b.name}
+                      </button>
+                    )}
+                    <button
+                      className="underline"
+                      onClick={() =>
+                        edit({ row: { ...row, remove: b.id, crewName: b.name }, action: 'remove' })
+                      }
+                    >
+                      Unassign {b.name}
+                    </button>
+                  </div>
                 ))}
                 {row.requestStatus &&
                   (['PENDING', 'APPROVED'].includes(row.requestStatus) ? (
@@ -215,25 +224,26 @@ function EditDialog({
   close: () => void;
   onSaved: () => void;
 }) {
-  const { action, row } = edit;
+  const { action, row, booking } = edit;
   const [busy, setBusy] = useState(false);
+  const [roles, setRoles] = useState(() => splitRoles(booking?.role));
   const request = action === 'request',
     remove = action === 'remove';
   const { data, error } = useQuery({
     queryKey: ['inputs', domain, section, action],
     gcTime: 0,
-    enabled: !request && !remove,
+    enabled: !request && !remove && !booking,
     queryFn: async () => (await api.get('/access/fields', { params: { domain, section, action } })).data.data,
   });
   const fields = request
     ? [{ key: 'reason', label: 'Why do you need to call the client?', type: 'text' }]
-    : remove
+    : remove || booking
       ? []
       : data;
   const noProjects = fields?.some((f: any) => f.key === 'projectId' && f.options?.length === 0);
   const submit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (busy) return;
+    if (busy || (booking && !roles.length)) return;
     const values = Object.fromEntries([...new FormData(e.currentTarget)].filter(([, val]) => val !== ''));
     setBusy(true);
     try {
@@ -244,7 +254,9 @@ function EditDialog({
           section,
           action: remove ? 's' : action,
           id: row?.id,
-          values: remove ? { remove: row?.remove } : values,
+          values: booking
+            ? { bookingId: booking.id, previousRole: booking.role, role: roles.join(', ') }
+            : remove ? { remove: row?.remove } : values,
         });
       toast.success(request ? 'Request sent for owner review' : 'Saved');
       onSaved();
@@ -257,9 +269,9 @@ function EditDialog({
   return (
     <Modal
       isOpen
-      onClose={close}
+      onClose={() => { if (!busy) close(); }}
       title={
-        request
+        booking ? 'Edit crew booking' : request
           ? 'Request temporary access'
           : remove
             ? 'Remove this booking?'
@@ -277,7 +289,12 @@ function EditDialog({
             Remove {row?.crewName} from {row?.eventName}?
           </p>
         )}
-        {error ? (
+        {booking ? (
+          <>
+            <p className="text-sm">{row?.eventName} · {display('startDate', row?.startDate)}</p>
+            <BookingRoles name={booking.name} original={booking.role} roles={roles} onChange={setRoles} />
+          </>
+        ) : error ? (
           <p className="text-red-700">{message(error)}</p>
         ) : !fields ? (
           <p>Loading…</p>
@@ -319,11 +336,11 @@ function EditDialog({
           })
         )}
         <div className="flex justify-end gap-3">
-          <button type="button" className="btn-outline" onClick={close}>
+          <button type="button" className="btn-outline" onClick={close} disabled={busy}>
             Cancel
           </button>
-          <button disabled={busy || !fields || !!error || noProjects} className={button}>
-            {request ? 'Send request' : remove ? 'Unassign' : 'Save'}
+          <button disabled={busy || (booking ? !roles.length : !fields || !!error || noProjects)} className={button}>
+            {booking ? 'Save changes' : request ? 'Send request' : remove ? 'Unassign' : 'Save'}
           </button>
         </div>
       </form>

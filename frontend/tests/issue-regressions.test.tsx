@@ -239,9 +239,100 @@ describe('reported CRM workflows', () => {
     expect(useStore.getState().projects).toEqual([]);
   });
 
-  it('submits separate sets of assignment roles for each selected employee', async () => {
+  it('adds Drone to one date without replacing the original role, notes or other bookings', async () => {
+    const user = userEvent.setup();
+    const booked = {
+      ...events[0].assignments[0], role: 'PHOTOGRAPHER, Custom service', notes: 'Meet by the gate',
+    };
+    const shoot = { ...events[0], assignments: [booked] };
+    vi.mocked(eventApi.getAll).mockResolvedValue(response([shoot, events[1]]) as any);
+    render(<TeamBookingPage />);
+    await user.click(await screen.findByRole('button', { name: /Edit booking for Review Photographer at Sangeet/ }));
+    const modal = within(screen.getByRole('dialog', { name: 'Edit crew booking' }));
+    expect(modal.queryByRole('combobox')).toBeNull();
+    expect((modal.getByLabelText('Notes for Review Photographer') as HTMLTextAreaElement).value).toBe(booked.notes);
+    const box = (name: string) => modal.getByRole('checkbox', { name }) as HTMLInputElement;
+    expect(box('PHOTOGRAPHER').checked).toBe(true);
+    expect(box('Custom service').checked).toBe(true);
+    await user.click(box('Custom service'));
+    await user.click(box('Custom service'));
+    await user.click(box('Drone'));
+    expect(box('Drone Editor').checked).toBe(false);
+    const refresh = vi.mocked(useAutoSync).mock.lastCall![0];
+    await act(async () => { await refresh(); });
+    expect(box('Drone').checked).toBe(true);
+    const updated = { ...booked, role: booked.role + ', DRONE' };
+    vi.mocked(eventApi.saveAssignments).mockResolvedValue(response([updated]) as any);
+    vi.mocked(eventApi.getAll).mockResolvedValue(response([{ ...shoot, assignments: [updated] }, events[1]]) as any);
+    await user.click(modal.getByRole('button', { name: 'Save changes' }));
+    expect(eventApi.saveAssignments).toHaveBeenCalledWith(shoot.id, [{
+      employeeId: booked.employeeId, role: updated.role, notes: booked.notes,
+      previous: { id: booked.id, role: booked.role, notes: booked.notes },
+    }]);
+    expect(eventApi.removeAssignment).not.toHaveBeenCalled();
+    const table = within(screen.getByRole('table'));
+    expect(within(table.getByText('Sangeet').closest('li')!).getByText('DRONE')).toBeTruthy();
+    expect(within(table.getByText('Nikasi').closest('li')!).queryByText('DRONE')).toBeNull();
+    expect(table.getAllByRole('rowheader')).toHaveLength(1);
+  });
+
+  it('adds a separate drone operator to the same shoot and keeps the existing notes private', async () => {
+    const user = userEvent.setup();
+    const booked = { ...events[0].assignments[0], notes: 'Camera instructions' };
+    const shoot = { ...events[0], assignments: [booked] };
+    vi.mocked(eventApi.getAll).mockResolvedValue(response([shoot]) as any);
+    vi.mocked(employeeApi.getAll).mockResolvedValue(response([
+      { ...booked.employee, isActive: true },
+      { id: 'pilot', name: 'Operator', role: 'DRONE', isActive: true },
+    ]) as any);
+    render(<TeamBookingPage />);
+    await user.click(await screen.findByRole('button', { name: /Edit booking/ }));
+    const modal = within(screen.getByRole('dialog'));
+    await user.click(modal.getByRole('button', { name: 'Add another crew member' }));
+    expect(modal.queryByRole('checkbox', { name: /Review Photographer/ })).toBeNull();
+    await user.click(modal.getByRole('checkbox', { name: /Operator/ }));
+    await user.click(modal.getByRole('button', { name: /Done/ }));
+    await user.type(modal.getByLabelText('Notes for new crew'), 'Bring batteries');
+    vi.mocked(eventApi.saveAssignments).mockRejectedValueOnce(new Error('offline'));
+    await user.click(modal.getByRole('button', { name: 'Save changes' }));
+    expect(await modal.findByRole('alert')).toBeTruthy();
+    expect((modal.getByLabelText('Notes for new crew') as HTMLTextAreaElement).value).toBe('Bring batteries');
+    await user.click(modal.getByRole('button', { name: 'Save changes' }));
+    expect(eventApi.saveAssignments).toHaveBeenLastCalledWith(shoot.id, [
+      { employeeId: booked.employeeId, role: booked.role, notes: booked.notes,
+        previous: { id: booked.id, role: booked.role, notes: booked.notes } },
+      { employeeId: 'pilot', role: 'DRONE', notes: 'Bring batteries', previous: null },
+    ]);
+    expect(eventApi.removeAssignment).not.toHaveBeenCalled();
+  });
+
+  it('blocks a removed booking during editing and starts the next booking with an empty form', async () => {
+    const user = userEvent.setup();
+    render(<TeamBookingPage />);
+    await user.click(await screen.findByRole('button', { name: /Edit booking .* at Sangeet/ }));
+    const modal = within(screen.getByRole('dialog'));
+    const save = modal.getByRole('button', { name: 'Save changes' }) as HTMLButtonElement;
+    await user.click(modal.getByRole('checkbox', { name: 'Candid Photographer' }));
+    expect(save.disabled).toBe(true);
+    await user.click(modal.getByRole('checkbox', { name: 'Drone' }));
+    expect(save.disabled).toBe(false);
+    vi.mocked(eventApi.getAll).mockResolvedValue(response([{ ...events[0], assignments: [] }]) as any);
+    const refresh = vi.mocked(useAutoSync).mock.lastCall![0];
+    await act(async () => { await refresh(); });
+    expect(save.disabled).toBe(true);
+    expect(modal.getByRole('alert').textContent).toMatch(/removed/);
+    await user.click(modal.getByRole('button', { name: 'Cancel' }));
+    await user.click(screen.getByRole('button', { name: /Book Crew Member/ }));
+    const next = within(screen.getByRole('dialog'));
+    expect((next.getAllByRole('combobox')[1] as HTMLSelectElement).value).toBe('');
+    expect(next.queryByRole('checkbox', { name: 'Drone' })).toBeNull();
+    expect(eventApi.saveAssignments).not.toHaveBeenCalled();
+    expect(eventApi.removeAssignment).not.toHaveBeenCalled();
+  });
+
+  it('loads the saved booking when picking existing crew and uses separate roles for new crew', async () => {
     const crew = [
-      { id: 'photo', name: 'Review Photographer', role: 'CANDID_PHOTOGRAPHER', isActive: true },
+      { id: 'photo', name: 'Review Photographer', role: 'OTHER', isActive: true },
       { id: 'video', name: 'Review Videographer', role: 'CINEMATIC_VIDEOGRAPHER', isActive: true },
     ];
     vi.mocked(employeeApi.getAll).mockResolvedValue(response(crew) as any);
@@ -259,8 +350,9 @@ describe('reported CRM workflows', () => {
     await user.click(photographerRoles.getByRole('checkbox', { name: 'Drone', exact: true }));
     await user.click(modal.getByRole('button', { name: /Confirm Shoot Booking/ }));
     await waitFor(() => expect(eventApi.saveAssignments).toHaveBeenCalledWith(events[0].id, [
-      { employeeId: 'photo', role: 'CANDID_PHOTOGRAPHER, DRONE', notes: '' },
-      { employeeId: 'video', role: 'CINEMATIC_VIDEOGRAPHER', notes: '' },
+      { employeeId: 'photo', role: 'CANDID_PHOTOGRAPHER, DRONE', notes: null,
+        previous: { id: 'assignment-0', role: 'CANDID_PHOTOGRAPHER', notes: null } },
+      { employeeId: 'video', role: 'CINEMATIC_VIDEOGRAPHER', notes: '', previous: null },
     ]));
   });
 
