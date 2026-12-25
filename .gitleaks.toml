@@ -1,0 +1,65 @@
+title = "Studio CRM secret detection"
+
+[extend]
+useDefault = true
+
+# The default rules do not reliably detect database URLs or low-entropy signing keys.
+[[rules]]
+id = "credentialed-database-uri"
+description = "Database connection URI containing a username and password"
+regex = '''(?i)(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|rediss?|amqps?)://[^\s:/@"'`]+:[^\s/@"'`]+@[^\s/"'`]+(?:/[^\s"'`]*)?'''
+keywords = ["postgres", "mysql", "mariadb", "mongodb", "redis", "amqp"]
+[[rules.allowlists]]
+description = "Exact nonfunctional localhost example used by this repository"
+regexTarget = "match"
+regexes = ['''^postgresql://postgres:REPLACE_WITH_LOCAL_PASSWORD@localhost:5432/studio_crm$''']
+
+[[rules]]
+id = "literal-env-signing-secret"
+description = "Hardcoded signing, encryption, bootstrap, or database password in an env file"
+regex = '''(?m)^[\t ]*(?:export[\t ]+)?(?:JWT_SECRET|MFA_ENCRYPTION_KEY|SESSION_SECRET|COOKIE_SECRET|INITIAL_OWNER_PASSWORD|POSTGRES_PASSWORD)[\t ]*=[\t ]*["']?([^\s"'#]+)'''
+secretGroup = 1
+keywords = ["JWT_SECRET", "MFA_ENCRYPTION_KEY", "SESSION_SECRET", "COOKIE_SECRET", "INITIAL_OWNER_PASSWORD", "POSTGRES_PASSWORD"]
+[[rules.allowlists]]
+description = "Nonfunctional replacement marker in sanitized history"
+regexTarget = "secret"
+regexes = ['''^REDACTED_JWT_SECRET$''']
+
+[[rules]]
+id = "literal-code-signing-secret"
+description = "Hardcoded signing or encryption secret, including environment fallbacks"
+regex = '''(?i)\b(?:JWT_SECRET|MFA_ENCRYPTION_KEY|SESSION_SECRET|COOKIE_SECRET|jwtSecret|sessionSecret|cookieSecret)\b[\t ]*[:=][\t ]*(?:process\.env\.[A-Z_]+[\t ]*\|\|[\t ]*)?["']([^"'\r\n]+)["']'''
+secretGroup = 1
+keywords = ["jwt_secret", "mfa_encryption_key", "session_secret", "cookie_secret", "jwtsecret", "sessionsecret", "cookiesecret"]
+[[rules.allowlists]]
+description = "Exact signing-key fixture for the isolated regression test suite"
+condition = "AND"
+paths = ['''(^|/)backend/tests/issue-regressions\.test\.ts$''']
+regexTarget = "secret"
+regexes = ['''^isolated-regression-test-secret$''']
+[[rules.allowlists]]
+description = "Nonfunctional replacement markers in sanitized history"
+regexTarget = "secret"
+regexes = ['''^REDACTED_JWT_(?:SECRET|RUNTIME_DEFAULT)$''']
+
+[[rules]]
+id = "literal-render-signing-secret"
+description = "Hardcoded signing or encryption secret in Render environment settings"
+regex = '''(?m)key:[\t ]*(?:JWT_SECRET|MFA_ENCRYPTION_KEY|SESSION_SECRET|COOKIE_SECRET)[\t ]*\r?\n[\t ]*value:[\t ]*["']?([^\r\n"']+)'''
+secretGroup = 1
+keywords = ["JWT_SECRET", "MFA_ENCRYPTION_KEY", "SESSION_SECRET", "COOKIE_SECRET"]
+[[rules.allowlists]]
+description = "Nonfunctional replacement marker in sanitized history"
+regexTarget = "secret"
+regexes = ['''^REDACTED_JWT_SECRET$''']
+
+[[rules]]
+id = "literal-bcrypt-password"
+description = "Hardcoded password supplied to bcrypt.hash"
+regex = '''bcrypt\.hash\([\t ]*["']([^"'\r\n]+)["']'''
+secretGroup = 1
+keywords = ["bcrypt"]
+[[rules.allowlists]]
+description = "Nonfunctional replacement markers in sanitized history"
+regexTarget = "secret"
+regexes = ['''^REDACTED_SEED_PASSWORD_[1-4]$''']

@@ -11,16 +11,26 @@ Complete CRM and business management system for wedding and event photography/vi
 ### 1. Start the Database
 
 **Option A: Docker (Recommended)**
+
+For a new local database, copy the root `.env.example` to `.env` and set a unique random `POSTGRES_PASSWORD`. Keep this file private. Docker requires the password and exposes PostgreSQL only on this computer.
+
 ```bash
 docker compose up -d
 ```
 
+An existing Docker volume keeps its existing database password; changing this environment variable does not rotate it. Do not remove the volume to change credentials.
+
 **Option B: Local PostgreSQL**  
-Make sure PostgreSQL is running and update the `DATABASE_URL` in `backend/.env`.
+Make sure PostgreSQL is running and update both database URLs in `backend/.env`.
 
 ### 2. Setup Backend
 
-For a fresh local database, copy `backend/.env.example` to `backend/.env`. Set both database URLs, separate random signing and MFA keys, and the initial owner credentials as described in the [setup guide](docs/employee-access.md).
+For a fresh local database, copy `backend/.env.example` to `backend/.env`. Replace `REPLACE_WITH_LOCAL_PASSWORD` in both database URLs with your local database password (URL-encode any special characters). For Docker, use the same password as the root `.env`. Set a random `JWT_SECRET` of at least 32 characters, plus `INITIAL_OWNER_EMAIL` and a unique `INITIAL_OWNER_PASSWORD` of at least 14 characters and at most 72 bytes. The seed creates an owner only when no users exist; it leaves existing accounts unchanged. See the [setup guide](docs/employee-access.md) for deployment and access instructions.
+
+Keep credentials in private environment files or the hosting provider's secret settings. Only sanitized examples belong in Git. Every `VITE_` variable is visible to browser users, so use them only for public configuration such as the API URL. The tracked `frontend/.env.production` contains only that public URL.
+
+See [credential scanning and commit protection](docs/secret-scanning.md) for local checks and the optional commit hook.
+
 ```bash
 cd backend
 npm install

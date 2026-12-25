@@ -1,9 +1,35 @@
 node_modules/
 dist/
 build/
+# Environment files contain local or deployment credentials.
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!.env.*.example
+# This tracked file contains only the public browser API URL.
+!frontend/.env.production
+
+# Local hosting metadata, generated reports and private key material.
+.vercel/
+.render/
+output/
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+
+# Database exports and backups; schema migrations remain tracked.
+backups/
+*.dump
+*.dump.*
+*.backup
+*.sqlite
+*.sqlite3
+*.db
+*.sql.gz
+*.sql.zip
 .idea/
 .vscode/
 *.swp
